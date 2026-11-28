@@ -16,6 +16,28 @@ class PlatformDetector(AbstractPlatformDetector):
         best_confidence = CUSTOM_CONFIDENCE
         best_evidence = []
 
+        # --- PHASE 0: ENTERPRISE COMMERCE HEADER DECISIVE DETECTION ---
+        # Commerce/remediation platform is superior to frontend framework.
+        _ENTERPRISE_HEADER_MAP = {
+            "x-argos-brand": "sfcc",
+            "demandware": "sfcc",
+            "dwanonymous": "sfcc",
+            "x-dw-": "sfcc",
+            "x-magento": "magento",
+            "x-hybris": "hybris",
+        }
+
+        for header_key, header_value in headers.items():
+            hk = str(header_key).lower()
+            hv = str(header_value).lower()
+            for marker, mapped_platform in _ENTERPRISE_HEADER_MAP.items():
+                if marker in hk or marker in hv:
+                    return (
+                        mapped_platform,
+                        0.97,
+                        [f"Enterprise commerce header detected: {marker}"],
+                    )
+
         # --- PHASE 1: Signature Matching ---
         for platform, sigs in PLATFORM_SIGNATURES.items():
             primary_hits = self._count_primary_hits(sigs["primary"], html, headers)
@@ -30,26 +52,44 @@ class PlatformDetector(AbstractPlatformDetector):
                 best_evidence = matched_markers
 
         # --- PHASE 2: AGGRESSIVE FRAMEWORK DETECTION ---
+        framework_candidate = None
+
         if html:
             lower_html = html.lower()
-            
-            # Next.js / Vercel
-            if "__next_data__" in lower_html or "_next/static" in lower_html or "buildId" in lower_html:
-                return ("nextjs", 0.98, ["Next.js Build Artifacts Found"]) 
-            
-            # Nuxt.js
-            if "__NUXT_DATA__" in lower_html or "/_nuxt/" in lower_html:
-                return ("nuxt", 0.95, ["Nuxt.js Hydration Data Found"])
-                
-            # Gatsby
-            if "___gatsby" in lower_html or "/page-data/" in lower_html:
-                return ("gatsby", 0.90, ["Gatsby Page Data Found"])
 
-            # Shopify (Double Check for Minified Themes)
-            if "cdn.shopify.com" in lower_html and "Shopify.theme" in lower_html:
-                 # Override low confidence if strong signals exist
-                 if best_platform != "shopify" or best_confidence < 0.9:
-                     return ("shopify", 0.96, ["CDN Shop Theme Assets"])
+            if "__next_data__" in lower_html or "_next/static" in lower_html or "buildId" in lower_html:
+                framework_candidate = ("nextjs", 0.98, ["Next.js Build Artifacts Found"])
+
+            elif "__NUXT_DATA__" in lower_html or "/_nuxt/" in lower_html:
+                framework_candidate = ("nuxt", 0.95, ["Nuxt.js Hydration Data Found"])
+
+            elif "___gatsby" in lower_html or "/page-data/" in lower_html:
+                framework_candidate = ("gatsby", 0.90, ["Gatsby Page Data Found"])
+
+            elif "cdn.shopify.com" in lower_html and "Shopify.theme" in lower_html:
+                if best_platform != "shopify" or best_confidence < 0.9:
+                    return ("shopify", 0.96, ["CDN Shop Theme Assets"])
+
+        _COMMERCE_PLATFORMS = {
+            "shopify",
+            "woocommerce",
+            "bigcommerce",
+            "sfcc",
+            "demandware",
+            "magento",
+            "hybris",
+            "commercetools",
+        }
+
+        if best_platform in _COMMERCE_PLATFORMS and best_confidence >= 0.70:
+            if framework_candidate:
+                best_evidence = list(best_evidence) + [
+                    f"frontend_framework_candidate:{framework_candidate[0]}"
+                ]
+            return (best_platform, best_confidence, best_evidence)
+
+        if framework_candidate:
+            return framework_candidate
 
         # Final Return: Always 3 items
         return (best_platform, best_confidence, best_evidence)

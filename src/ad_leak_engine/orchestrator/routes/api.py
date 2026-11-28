@@ -50,28 +50,33 @@ _EXPANSION_MAP = {
     "health": [
         "wellness", "supplement", "supplements", "fitness", "nutrition", "medical",
         "holistic", "vitamin", "vitamins", "organic", "alternative medicine",
-        "protein", "keto", "weight loss", "mental health", "telehealth", "dental"
+        "protein", "keto", "weight loss", "mental health", "telehealth", "dental",
+        "physician", "surgeon", "doctor", "clinic", "hospital", "pharmacy",
+        "dietary supplement", "weight loss program"
     ],
     "fitness": [
         "gym", "workout", "training", "weight loss", "crossfit", "yoga", "pilates",
         "exercise", "personal trainer", "bodybuilding", "health", "nutrition",
-        "home gym", "running", "cycling", "martial arts"
+        "home gym", "running", "cycling", "martial arts", "fitness studio",
+        "boutique fitness", "spin class", "barre", "boxing gym", "climbing gym"
     ],
     "marketing": [
         "seo", "agency", "digital marketing", "consulting", "b2b", "lead generation",
         "ppc", "branding", "smm", "growth hacking", "social media", "content marketing",
         "email marketing", "copywriting", "advertising", "pr", "public relations",
-        "affiliate marketing", "influencer marketing", "analytics"
+        "affiliate marketing", "influencer marketing", "analytics", "adtech", "martech"
     ],
     "ecommerce": [
         "shop", "store", "buy", "boutique", "retail", "fashion", "apparel",
         "dropshipping", "shopify", "d2c", "direct to consumer", "wholesale",
-        "ecom", "online store", "marketplace", "subscription box", "print on demand"
+        "ecom", "online store", "marketplace", "subscription box", "print on demand",
+        "cpg", "fmcg", "consumer packaged goods", "household goods"
     ],
     "real estate": [
         "realty", "property", "mls", "mortgage", "homes", "realtor", "housing",
         "property management", "homes for sale", "rentals", "airbnb", "vrbo",
-        "real estate investing", "flip", "commercial real estate", "land", "condo"
+        "real estate investing", "flip", "commercial real estate", "land", "condo",
+        "home equity", "home purchase loan", "refinancing"
     ],
     "woodworking": [
         "carpentry", "timber", "lumber", "craftsman", "custom furniture", "woodcraft",
@@ -90,38 +95,45 @@ _EXPANSION_MAP = {
         "home goods", "furnishings", "home accessories", "kitchenware", "bedding",
         "landscaping", "plumbing", "hvac", "roofing", "contractor", "remodeling",
         "decor", "cleaning", "pest control", "electrical", "painting", "flooring",
-        "windows", "garage door", "solar", "pool"
+        "windows", "garage door", "solar", "pool", "mattress", "sofa", "couch",
+        "dining table", "office chair", "home appliance", "laundry", "home security",
+        "water filter", "patio", "garden furniture"
     ],
     "fashion": [
         "clothing", "apparel", "boutique", "streetwear", "luxury fashion", "accessories",
         "shoes", "handbags", "jewelry", "watches", "sunglasses", "sneakers", "footwear",
-        "menswear", "womenswear", "kids fashion", "swimwear", "activewear", "denim"
+        "menswear", "womenswear", "kids fashion", "swimwear", "activewear", "denim",
+        "luxury", "designer", "couture", "bespoke", "athleisure", "formal wear",
+        "business attire", "outerwear", "sleepwear", "plus size clothing", "uniforms"
     ],
     "beauty": [
         "makeup", "cosmetics", "lipstick", "foundation", "beauty salon", "nail salon",
         "hair salon", "beauty supply", "fragrance", "perfume", "salon", "spa",
         "hair extensions", "lashes", "microblading", "botox", "fillers", "medspa",
-        "tanning", "barber", "waxing", "eyebrows"
+        "tanning", "barber", "waxing", "eyebrows", "medical spa", "dermatology clinic",
+        "anti-aging", "hair care", "nail care", "oral care", "shaving"
     ],
     "pets": [
         "pet supplies", "pet food", "dog training", "veterinary", "pet grooming",
         "pet insurance", "cat litter", "dog toys", "pet adoption", "vet", "pet sitting",
         "dog walking", "kennel", "cattery", "animal rescue", "pet trainer",
-        "aquarium", "reptile", "pet pharmacy"
+        "aquarium", "reptile", "pet pharmacy", "pet health care", "pet travel accessories"
     ],
     "gaming": [
         "video games", "esports", "gaming pc", "console", "game server", "mobile game",
         "gaming chair", "streaming", "gaming mouse", "gaming keyboard", "vr", "metaverse",
-        "game development", "twitch", "gaming monitor", "gaming headset"
+        "game development", "twitch", "gaming monitor", "gaming headset", "game platform",
+        "rpg", "puzzle game", "hyper-casual game"
     ],
     "crypto": [
         "bitcoin", "ethereum", "blockchain", "web3", "crypto exchange", "nft", "defi",
         "wallet", "altcoin", "mining", "staking", "smart contract", "token", "dao",
-        "crypto trading", "cold storage"
+        "crypto trading", "cold storage", "cryptocurrency"
     ],
     "gambling": [
         "casino", "sportsbook", "betting", "poker", "lottery", "online casino", "slots",
-        "blackjack", "roulette", "fantasy sports", "horse racing", "bingo"
+        "blackjack", "roulette", "fantasy sports", "horse racing", "bingo",
+        "online gambling", "scratchcards"
     ],
     "dating": [
         "dating app", "singles", "matchmaking", "hookup", "relationship", "dating site",
@@ -130,32 +142,39 @@ _EXPANSION_MAP = {
     "wedding": [
         "wedding planning", "bridal", "wedding dress", "wedding venue",
         "wedding photographer", "engagement ring", "wedding invitation",
-        "wedding catering", "wedding dj", "honeymoon", "wedding cake", "wedding florist"
+        "wedding catering", "wedding dj", "honeymoon", "wedding cake", "wedding florist",
+        "wedding decorations", "wedding rings", "bridal gown"
     ],
     "baby": [
         "baby products", "stroller", "diapers", "maternity", "parenting", "toddler",
         "nursery", "baby food", "baby monitor", "baby formula", "baby clothes",
-        "car seat", "breastfeeding", "baby shower"
+        "car seat", "breastfeeding", "baby shower", "baby wipes", "baby bedding",
+        "baby shoes", "children's toys"
     ],
     "sports": [
         "sports equipment", "athletic wear", "team sports", "sports betting",
         "sports nutrition", "sports memorabilia", "sports apparel", "golf", "tennis",
-        "soccer", "basketball", "baseball", "football", "hockey", "surfing", "skiing"
+        "soccer", "basketball", "baseball", "football", "hockey", "surfing", "skiing",
+        "sports instruction", "sports camp", "sports fan gear", "extreme sports",
+        "climbing", "scuba diving", "snowboarding", "marathon", "triathlon"
     ],
     "food": [
         "food delivery", "meal kit", "grocery", "snack", "snacks", "coffee", "tea",
         "supplement drink", "wine", "spirits", "bakery", "restaurant", "cafe",
         "catering", "meal prep", "beverage", "brewery", "winery", "vegan", "organic food",
-        "pizza", "sushi", "bbq", "dessert"
+        "pizza", "sushi", "bbq", "dessert", "non-alcoholic beverage", "craft beer",
+        "specialty food", "gourmet food"
     ],
     "electronics": [
         "smartphone", "laptop", "headphones", "smartwatch", "tv", "camera",
         "drone", "gadget", "tablet", "speaker", "earbuds", "monitor", "printer",
-        "router", "charger", "smart home", "wearable"
+        "router", "charger", "smart home", "wearable", "computer", "pc parts",
+        "consumer electronics", "audio equipment", "gps navigation", "car audio"
     ],
     "nonprofit": [
         "charity", "donation", "fundraising", "ngo", "foundation", "volunteer",
-        "social cause", "crowdfunding", "philanthropy", "grant writing", "nonprofit marketing"
+        "social cause", "crowdfunding", "philanthropy", "grant writing", "nonprofit marketing",
+        "public welfare", "community service"
     ],
 
     # =========================================================
@@ -164,32 +183,41 @@ _EXPANSION_MAP = {
     "hospital": [
         "hospital marketing", "patient acquisition", "health system advertising", "telehealth",
         "urgent care", "specialty clinic", "medical group", "hospital recruitment",
-        "healthcare marketing", "patient experience", "hospital it"
+        "healthcare marketing", "patient experience", "hospital it", "physician",
+        "surgeon", "doctor", "medical practice", "specialist", "health system"
     ],
     "clinic": [
         "dental clinic", "dermatology clinic", "fertility clinic", "physical therapy",
         "chiropractic", "veterinary clinic", "med spa", "urgent care clinic",
-        "behavioral health", "pain management", "orthopedic clinic", "eye clinic"
+        "behavioral health", "pain management", "orthopedic clinic", "eye clinic",
+        "dentist", "orthodontist", "dental", "oral surgery", "teeth whitening",
+        "invisalign", "physician", "surgeon", "doctor", "medical practice"
     ],
     "school": [
         "school enrollment", "charter school marketing", "private school admissions",
         "K12 recruitment", "after school program", "school choice", "tutoring",
-        "school marketing", "school software", "school safety", "edtech k12"
+        "school marketing", "school software", "school safety", "edtech k12",
+        "primary school", "secondary school", "elementary school", "middle school",
+        "high school", "preschool", "daycare", "early childhood education",
+        "special education", "montessori"
     ],
     "university": [
         "university admissions", "higher ed marketing", "online degree", "college enrollment",
         "graduate program", "continuing education", "student recruitment", "campus tour",
-        "study abroad", "mba", "phd", "community college"
+        "study abroad", "mba", "phd", "community college", "college", "higher education",
+        "overseas education", "adult education", "professional certification"
     ],
     "government": [
         "public health campaign", "government recruitment", "municipal services",
         "public transit", "social services", "civic engagement", "government procurement",
-        "govtech", "public safety", "defense", "e-government"
+        "govtech", "public safety", "defense", "e-government", "public sector",
+        "government agency"
     ],
     "recruitment": [
         "employer branding", "job advertising", "talent acquisition", "staffing agency",
         "healthcare recruiting", "education recruiting", "recruiting software", "ats",
-        "executive search", "temp agency", "hr tech"
+        "executive search", "temp agency", "hr tech", "employment agency",
+        "career consulting", "resume writing", "internship"
     ],
 
     # =========================================================
@@ -198,37 +226,51 @@ _EXPANSION_MAP = {
     "finance": [
         "bank", "insurance", "fintech", "accounting", "tax prep", "wealth management",
         "lending", "bookkeeping", "financial advisor", "loans", "credit repair", "forex",
-        "investing", "stocks", "trading", "retirement", "cpa", "payroll", "crypto finance"
+        "investing", "stocks", "trading", "retirement", "cpa", "payroll", "crypto finance",
+        "banking", "credit card", "debit card", "savings account", "personal loan",
+        "student loan", "business loan", "financial planning", "money transfer",
+        "credit report", "mortgage refinance", "auto loan"
     ],
     "legal": [
         "law firm", "attorney", "personal injury", "immigration lawyer", "family law",
         "estate planning", "criminal defense", "divorce lawyer", "bankruptcy",
-        "business law", "dui", "workers compensation", "patent", "legal software"
+        "business law", "dui", "workers compensation", "patent", "legal software",
+        "legal services", "corporate law", "real estate attorney", "tax attorney"
     ],
     "automotive": [
         "car dealership", "auto repair", "car rental", "ev charging", "auto insurance",
         "car", "detailing", "tires", "motorcycle", "rv", "boat", "marine", "powersports",
-        "car wash", "auto parts", "used cars", "leasing", "trucking"
+        "car wash", "auto parts", "used cars", "leasing", "trucking",
+        "vehicle", "motorcycle dealer", "boat dealer", "rv dealer", "auto auction",
+        "vehicle history report", "roadside assistance", "car audio", "auto body shop"
     ],
     "travel": [
         "hotel", "resort", "airline", "travel agency", "vacation rental", "tour operator",
         "cruise", "booking", "flights", "car rental travel", "travel insurance",
-        "destination wedding", "safari", "backpacking", "all inclusive"
+        "destination wedding", "safari", "backpacking", "all inclusive",
+        "travel booking", "luxury travel", "business travel", "last minute travel",
+        "travel package", "attractions", "tourist information"
     ],
     "restaurant": [
         "restaurant", "cafe", "catering", "food delivery", "bakery", "bar",
         "bistro", "fast food", "fine dining", "food truck", "pub", "coffee shop",
-        "restaurant pos", "restaurant marketing"
+        "restaurant pos", "restaurant marketing", "bar and restaurant", "dining"
     ],
     "home_services": [
         "plumbing", "roofing", "hvac", "landscaping", "cleaning service", "pest control",
         "electrician", "handyman", "garage door", "flooring", "painting service",
-        "window replacement", "gutter", "chimney", "locksmith", "mold removal"
+        "window replacement", "gutter", "chimney", "locksmith", "mold removal",
+        "pool service", "pool cleaning", "pool repair", "pool installation",
+        "tree trimming", "fence installation", "deck building", "appliance repair",
+        "septic tank", "well drilling", "irrigation", "solar installation",
+        "residential cleaning", "home maintenance"
     ],
     "education_k12": [
         "tutoring", "test prep", "homeschool", "summer camp", "language school",
         "sat prep", "act prep", "private tutor", "stem education", "coding for kids",
-        "montessori", "special education"
+        "montessori", "special education", "primary education", "secondary education",
+        "k-12", "elementary school", "middle school", "high school", "preschool",
+        "early childhood", "daycare", "after school program"
     ],
 
     # =========================================================
@@ -238,7 +280,10 @@ _EXPANSION_MAP = {
         "saas", "software", "startup", "ai", "artificial intelligence", "cloud",
         "cybersecurity", "fintech", "web3", "crypto", "machine learning", "data analytics",
         "devops", "api", "automation", "no code", "low code", "it services", "managed it",
-        "erp", "crm", "hr software", "martech", "adtech", "biotech", "quantum"
+        "erp", "crm", "hr software", "martech", "adtech", "biotech", "quantum",
+        "enterprise software", "network security", "cloud storage", "web hosting",
+        "domain registration", "web design", "helpdesk", "collaboration tool",
+        "network equipment", "virtualization"
     ],
 
     # =========================================================
@@ -247,7 +292,8 @@ _EXPANSION_MAP = {
     "auto": [
         "car dealership", "auto repair", "detailing", "tires", "motorcycle", "rv",
         "boat", "marine", "powersports", "car wash", "used cars", "auto parts",
-        "ev charging", "auto insurance"
+        "ev charging", "auto insurance", "vehicle auction", "auto body",
+        "car rental", "motorcycle dealer", "boat dealer", "rv dealer"
     ],
 
     # =========================================================
@@ -256,7 +302,9 @@ _EXPANSION_MAP = {
     "education": [
         "tutoring", "online course", "coaching", "bootcamp", "language learning",
         "test prep", "certification", "edtech", "homeschool", "online degree",
-        "mooc", "learning management system", "lms", "study abroad", "upskilling"
+        "mooc", "learning management system", "lms", "study abroad", "upskilling",
+        "vocational training", "professional development", "adult education",
+        "distance learning", "early childhood education", "special education"
     ],
 
     # =========================================================
@@ -265,7 +313,7 @@ _EXPANSION_MAP = {
     "pet": [
         "dog grooming", "vet", "pet sitting", "dog walking", "pet food", "pet supplies",
         "kennel", "cattery", "animal rescue", "pet trainer", "pet insurance",
-        "pet adoption", "veterinary"
+        "pet adoption", "veterinary", "pet health care", "pet grooming supplies"
     ],
 
     # =========================================================
@@ -275,7 +323,8 @@ _EXPANSION_MAP = {
         "skincare", "beauty", "cosmetics", "hair care", "body care", "oral care",
         "wellness", "organic", "natural", "bath", "grooming", "hygiene", "moisturizer",
         "shampoo", "soap", "lotion", "cream", "serum", "facial", "cleanser",
-        "deodorant", "toothpaste", "razor", "sunscreen", "conditioner", "body wash"
+        "deodorant", "toothpaste", "razor", "sunscreen", "conditioner", "body wash",
+        "anti-aging", "nail care", "shaving", "feminine hygiene"
     ],
 
     # =========================================================
@@ -284,7 +333,8 @@ _EXPANSION_MAP = {
     "media": [
         "entertainment", "streaming", "film", "music", "podcast", "publishing",
         "news", "magazine", "radio", "television", "production", "content creator",
-        "youtube", "tiktok", "advertising media", "ott", "cinema"
+        "youtube", "tiktok", "advertising media", "ott", "cinema",
+        "live entertainment", "theater", "concert", "performing arts", "variety show"
     ],
 
     # =========================================================
@@ -293,7 +343,8 @@ _EXPANSION_MAP = {
     "energy": [
         "solar", "renewable energy", "electricity", "oil and gas", "wind energy",
         "battery", "ev charging", "utility", "power plant", "energy efficiency",
-        "nuclear", "hydrogen", "grid"
+        "nuclear", "hydrogen", "grid", "clean energy", "energy conservation",
+        "utility payment", "power strip"
     ],
 
     # =========================================================
@@ -302,7 +353,8 @@ _EXPANSION_MAP = {
     "logistics": [
         "shipping", "freight", "warehousing", "supply chain", "trucking",
         "last mile delivery", "fulfillment", "3pl", "courier", "cargo",
-        "fleet management", "customs", "cold chain"
+        "fleet management", "customs", "cold chain", "logistics service",
+        "transportation", "moving service"
     ],
 
     # =========================================================
@@ -311,7 +363,8 @@ _EXPANSION_MAP = {
     "manufacturing": [
         "industrial", "factory", "machinery", "cnc", "3d printing", "robotics",
         "automation industrial", "metal fabrication", "plastics", "packaging",
-        "quality control", "lean manufacturing", "oem", "supplier"
+        "quality control", "lean manufacturing", "oem", "supplier",
+        "chemical material", "hardware manufacturing", "electrical equipment"
     ],
 
     # =========================================================
@@ -320,7 +373,7 @@ _EXPANSION_MAP = {
     "agriculture": [
         "farming", "agtech", "crops", "livestock", "dairy", "agriculture equipment",
         "irrigation", "fertilizer", "seeds", "greenhouse", "organic farming",
-        "precision agriculture", "harvest"
+        "precision agriculture", "harvest", "forestry", "fishing", "animal husbandry"
     ],
 
     # =========================================================
@@ -329,7 +382,8 @@ _EXPANSION_MAP = {
     "insurance": [
         "auto insurance", "home insurance", "life insurance", "health insurance",
         "renters insurance", "pet insurance", "business insurance", "travel insurance",
-        "disability insurance", "umbrella policy", "insurance broker", "claims"
+        "disability insurance", "umbrella policy", "insurance broker", "claims",
+        "insurance quote", "liability insurance", "commercial insurance"
     ],
 
     # =========================================================
@@ -338,7 +392,8 @@ _EXPANSION_MAP = {
     "construction": [
         "general contractor", "construction company", "building", "renovation",
         "commercial construction", "residential construction", "civil engineering",
-        "architecture", "surveying", "concrete", "steel", "heavy equipment"
+        "architecture", "surveying", "concrete", "steel", "heavy equipment",
+        "construction material", "lighting", "demolition", "excavation"
     ],
 
     # =========================================================
@@ -347,7 +402,8 @@ _EXPANSION_MAP = {
     "professional services": [
         "consulting", "accounting firm", "law firm", "it consulting", "management consulting",
         "hr consulting", "marketing agency", "design agency", "engineering services",
-        "architecture firm", "bookkeeping", "business coaching"
+        "architecture firm", "bookkeeping", "business coaching", "corporate event planning",
+        "office supplies", "payroll service", "staffing service", "security service"
     ],
 
     # =========================================================
@@ -356,7 +412,9 @@ _EXPANSION_MAP = {
     "retail": [
         "retail store", "shopping mall", "department store", "supermarket",
         "convenience store", "specialty retail", "retail pos", "inventory",
-        "point of sale", "brick and mortar", "franchise"
+        "point of sale", "brick and mortar", "franchise", "big box retailer",
+        "general merchandise", "wholesale", "liquidation", "used goods",
+        "rental service", "shopping center"
     ],
 
     # =========================================================
@@ -365,7 +423,7 @@ _EXPANSION_MAP = {
     "environment": [
         "sustainability", "recycling", "waste management", "water treatment",
         "clean energy", "climate", "carbon offset", "esg", "environmental services",
-        "conservation"
+        "conservation", "environmental protection", "green solution"
     ],
 
     # =========================================================
@@ -373,7 +431,82 @@ _EXPANSION_MAP = {
     # =========================================================
     "telecom": [
         "mobile carrier", "internet provider", "isp", "broadband", "5g", "voip",
-        "phone plans", "fiber", "satellite internet", "telecom equipment"
+        "phone plans", "fiber", "satellite internet", "telecom equipment",
+        "cable service", "teleconferencing", "telephone", "network product"
+    ],
+
+    # =========================================================
+    # --- NEW: Luxury (platform-native vertical) ---
+    # =========================================================
+    "luxury": [
+        "luxury", "designer", "premium", "high-end", "couture", "bespoke",
+        "luxury fashion", "luxury travel", "luxury vehicle", "precious jewelry",
+        "fine watch", "designer handbag", "premium spirits", "luxury resort"
+    ],
+
+    # =========================================================
+    # --- NEW: CPG / FMCG (platform-native vertical) ---
+    # =========================================================
+    "cpg": [
+        "consumer packaged goods", "cpg", "fmcg", "household goods", "packaged food",
+        "personal care product", "cleaning supply", "paper product", "beverage",
+        "snack food", "dairy product", "frozen food", "canned food"
+    ],
+
+    # =========================================================
+    # --- NEW: Dental (high-spend healthcare sub-vertical) ---
+    # =========================================================
+    "dental": [
+        "dentist", "orthodontist", "dental clinic", "oral surgery", "teeth whitening",
+        "invisalign", "dental implant", "dental hygiene", "endodontist",
+        "periodontist", "pediatric dentist", "dental practice"
+    ],
+
+    # =========================================================
+    # --- NEW: Physician / Medical Practice (high-spend healthcare) ---
+    # =========================================================
+    "physician": [
+        "physician", "surgeon", "doctor", "medical practice", "specialist",
+        "primary care", "cardiology", "dermatology", "orthopedics", "neurology",
+        "pediatrics", "internal medicine", "family medicine", "telehealth provider"
+    ],
+
+    # =========================================================
+    # --- NEW: Furniture (high-spend home sub-vertical) ---
+    # =========================================================
+    "furniture": [
+        "sofa", "couch", "bed frame", "mattress", "dining table", "office chair",
+        "furniture store", "living room furniture", "bedroom furniture",
+        "outdoor furniture", "patio furniture", "custom furniture", "home furniture",
+        "office furniture", "kitchen cabinet"
+    ],
+
+    # =========================================================
+    # --- NEW: Events / Tickets (platform-native vertical) ---
+    # =========================================================
+    "events": [
+        "venue", "concert", "festival", "conference", "escape room", "amusement park",
+        "event planning", "event ticket", "concert ticket", "sports ticket",
+        "theater ticket", "performing arts", "live entertainment", "attraction",
+        "museum", "zoo", "nightclub", "party supply", "wedding venue"
+    ],
+
+    # =========================================================
+    # --- NEW: Aviation (platform-native business vertical) ---
+    # =========================================================
+    "aviation": [
+        "private jet", "aircraft charter", "flight school", "aviation",
+        "helicopter", "aircraft maintenance", "airline", "air travel",
+        "pilot training", "avionics", "airport service"
+    ],
+
+    # =========================================================
+    # --- NEW: Pool / Spa Service (home services sub-vertical) ---
+    # =========================================================
+    "pool": [
+        "pool cleaning", "pool repair", "pool installation", "pool service",
+        "hot tub", "spa service", "swimming pool", "pool maintenance",
+        "pool chemical", "pool equipment"
     ]
 }
 
@@ -402,14 +535,99 @@ BIG_BRAND_BLACKLIST = [
     "shopee", "lazada", "mercadolibre", "rakuten", "allegro", "ozon",
     "play.google.com", "apps.apple.com", "itunes.apple.com", "microsoft.com/store",
     "steampowered.com", "epicgames.com", "roblox.com", "appstore", "google.com/store"
+    "sainsburys", "argos", "tu", "tuclothing",
 ]
 
 NICHE_TAXONOMY = {
-    "ecommerce_skincare": ["photography", "camera", "boudoir", "salon", "makeup artist"],
-    "real_estate": ["property photography", "architectural render", "mls listing", "zillow scraper"],
-    "saas_b2b": ["freelance developer", "agency", "consultant", "directory"],
-    "local_service": ["directory", "lead generation", "franchise", "call center"],
-    "default": ["photography", "agency", "directory", "freelancer", "reseller"]
+    "ecommerce_skincare": [
+        "real estate",
+        "mortgage",
+        "auto insurance",
+        "home insurance",
+        "job hiring",
+        "recruitment agency",
+        "software b2b",
+        "crm",
+        "erp",
+        "construction",
+        "plumbing",
+        "hvac",
+        "roofing",
+        "wedding photography",
+        "boudoir photography",
+        "camera store",
+        "printer ink",
+    ],
+    "fashion_apparel": [
+        "real estate",
+        "mortgage",
+        "auto insurance",
+        "software b2b",
+        "crm",
+        "erp",
+        "construction",
+        "plumbing",
+        "hvac",
+        "medical device",
+        "pharmacy",
+        "insurance quote",
+    ],
+    "fitness_gym": [
+        "real estate",
+        "mortgage",
+        "auto insurance",
+        "software b2b",
+        "crm",
+        "erp",
+        "construction",
+        "plumbing",
+        "hvac",
+        "medical device",
+        "pharmacy",
+        "insurance quote",
+    ],
+    "health_wellness": [
+        "real estate",
+        "mortgage",
+        "auto insurance",
+        "software b2b",
+        "crm",
+        "erp",
+        "construction",
+        "plumbing",
+        "hvac",
+        "medical device manufacturer",
+        "hospital procurement",
+    ],
+    "real_estate": [
+        "skincare",
+        "supplement",
+        "gym membership",
+        "auto repair",
+        "software b2b",
+        "crm",
+        "erp",
+    ],
+    "saas_b2b": [
+        "local plumbing",
+        "roofing",
+        "hvac",
+        "restaurant menu",
+        "retail clothing",
+    ],
+    "local_service": [
+        "software b2b",
+        "crm",
+        "erp",
+        "national ecommerce",
+        "marketplace",
+    ],
+    "default": [
+        "marketplace",
+        "dropship aggregator",
+        "generic directory",
+        "lead reseller",
+    ],
 }
 
 
@@ -433,6 +651,19 @@ def is_big_brand_domain(url_or_name: str) -> bool:
             
         # Normalize: strip www. and convert to lowercase
         clean_host = hostname.replace('www.', '').lower()
+
+        BIG_BRAND_ALIASES = {
+            "tu clothing": "sainsburys",
+            "tuclothing": "sainsburys",
+            "argos": "sainsburys",
+            "sainsburys argos": "sainsburys",
+        }
+
+        name_norm = str(url_or_name).lower()
+
+        for alias, root in BIG_BRAND_ALIASES.items():
+            if alias in name_norm:
+                return True
         
         # Define Root Brands (No TLD)
         ROOT_BRANDS = {
@@ -458,7 +689,12 @@ def is_big_brand_domain(url_or_name: str) -> bool:
             "steam", "epicgames", "roblox",
             "booking", "expedia", "airbnb", "uber", "lyft",
             "spotify", "soundcloud", "discord", "slack", "zoom",
-            "salesforce", "oracle", "ibm", "hp", "dell", "lenovo"
+            "salesforce", "oracle", "ibm", "hp", "dell", "lenovo",
+            "sainsburys", "argos", "tuclothing", "tesco", "asda", "morrisons",
+            "johnlewis", "waitrose", "superdry", "reiss",
+            "allsaints", "riverisland", "monsoon", "newlook", "dorothyperkins", "schuh", 
+            "flatshop", "peacocks", "bonprix", "esprit", "topshop", "topman", "burton",
+            "massimodutti",  
         }
         
         # Extract SLD: Get the part immediately before the TLD
@@ -493,6 +729,12 @@ def resolve_dynamic_exclusions(html: str) -> list:
             return NICHE_TAXONOMY["real_estate"]
         elif any(w in text_sig for w in ['saas', 'software', 'api', 'b2b', 'platform']):
             return NICHE_TAXONOMY["saas_b2b"]
+        elif any(w in text_sig for w in ['fashion', 'clothing', 'apparel', 'boutique', 'streetwear']):
+            return NICHE_TAXONOMY["fashion_apparel"]
+        elif any(w in text_sig for w in ['gym', 'fitness', 'workout', 'trainer', 'crossfit', 'yoga', 'pilates']):
+            return NICHE_TAXONOMY["fitness_gym"]
+        elif any(w in text_sig for w in ['health', 'wellness', 'clinic', 'medical', 'supplement', 'nutrition']):
+            return NICHE_TAXONOMY["health_wellness"]
         return NICHE_TAXONOMY["default"]
     except Exception:
         return NICHE_TAXONOMY["default"]
@@ -1069,7 +1311,18 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
                 except Exception as _pde:
                     logger.debug(f"[PLATFORM] detector skipped: {_pde}")
                 _hs = str(_resp_headers).lower()
-                if platform == "custom" or conf < 0.85:
+                _COMMERCE_PLATFORMS = {
+                    "shopify",
+                    "woocommerce",
+                    "bigcommerce",
+                    "sfcc",
+                    "demandware",
+                    "magento",
+                    "hybris",
+                    "commercetools",
+                }
+
+                if platform not in _COMMERCE_PLATFORMS or conf < 0.85:
                     for _fp, _pl in (("x-argos-brand","sfcc"),("demandware","sfcc"),
                                      ("dwanonymous","sfcc"),("x-dw-","sfcc"),
                                      ("x-magento","magento"),("x-hybris","hybris"),
@@ -1131,7 +1384,22 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
                         # [RW-1] Use actual platform for ALL tiers.
                         # L1 creative leaks benefit from vertical-specific strategies
                         # available in Shopify/WooCommerce generators.
-                        target_platform = {"shopify":"shopify","woocommerce":"woocommerce","bigcommerce":"bigcommerce","nextjs":"nextjs","nuxtjs":"nextjs","headless":"nextjs"}.get(platform, "custom")
+                        target_platform = {
+                            "shopify": "shopify",
+                            "woocommerce": "woocommerce",
+                            "bigcommerce": "bigcommerce",
+                            "nextjs": "nextjs",
+                            "nuxtjs": "nextjs",
+                            "nuxt": "nextjs",
+                            "headless": "nextjs",
+                            "sfcc": "custom",
+                            "demandware": "custom",
+                            "magento": "custom",
+                            "hybris": "custom",
+                            "commercetools": "custom",
+                            "webflow": "custom",
+                            "gatsby": "custom",
+                        }.get(platform, "custom")
                         target_confidence = conf
                         
                         fix_obj = forge.generate(
@@ -1161,12 +1429,27 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
                     "confidence": conf,
                     "leak_count": len(leaks),
                     "estimated_recovery": pack.estimated_recovery,
+                    # [FIX] Use static default since OAuth isn't checked in Direct Mode yet
+                    "financial_source": "benchmark_estimated", 
                     "teardown_path": f"output/{job_id}/{page_id_iter}/teardown.md",
+                    # [FIX] Construct path explicitly instead of relying on builder side-effect
+                    "evidence_path": f"output/{job_id}/{page_id_iter}/evidence.json",
+                    "evidence_mode": "direct_live_probe",
+                    # [CRITICAL FIX] Use existing _resp_headers and pre-computed platform_evidence
+                    # Do NOT call detector.detect() again here; it risks NameError and redundancy.
+                    "platform_evidence": platform_evidence, 
+                    "guard_decision": "allowed_direct",
+                    # [LOGIC] Derive funnel status from leaks presence
+                    "funnel_status": "attempted" if any(l.signal == "enterprise_security_wall" for l in leaks) else "homepage_only",
                     "discovered_emails": discovered_emails,
                     "contact_email": discovered_emails[0] if discovered_emails else None,
+                    # [SAFE] select_best_email IS imported at top of file. Safe to call.
+                    "email_tier": select_best_email(discovered_emails).get("tier") if discovered_emails else None,
+                    "email_score": select_best_email(discovered_emails).get("score") if discovered_emails else None,
                     "social_handles": _social_handles,
                     "contact_phones": _contact_phones,
-                    "contact_pages": _contact_pages
+                    "contact_pages": _contact_pages,
+                    "contact_method_priority": "email" if discovered_emails else ("phone" if _contact_phones else ("social" if _social_handles else "none"))
                 })
                 processed += 1
 
@@ -1480,7 +1763,22 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
             fixes = []
             for leak in leaks:
                 try:
-                    target_platform = {"shopify":"shopify","woocommerce":"woocommerce","bigcommerce":"bigcommerce","nextjs":"nextjs","nuxtjs":"nextjs","headless":"nextjs"}.get(platform, "custom")
+                    target_platform = {
+                        "shopify": "shopify",
+                        "woocommerce": "woocommerce",
+                        "bigcommerce": "bigcommerce",
+                        "nextjs": "nextjs",
+                        "nuxtjs": "nextjs",
+                        "nuxt": "nextjs",
+                        "headless": "nextjs",
+                        "sfcc": "custom",
+                        "demandware": "custom",
+                        "magento": "custom",
+                        "hybris": "custom",
+                        "commercetools": "custom",
+                        "webflow": "custom",
+                        "gatsby": "custom",
+                    }.get(platform, "custom")
                     target_confidence = conf
                     fix_obj = forge.generate(
                         leak,
@@ -1686,7 +1984,9 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
                     else "social" if discovered_social
                     else "none"
                 ),
-                "competitor_benchmark": competitor_data is not None
+                "competitor_benchmark": competitor_data is not None,
+                # [FIX R10] Add missing evidence path for parity with Direct Mode
+                "evidence_path": f"output/{job_id}/{page_id}/evidence.json"
             })
             processed += 1
 

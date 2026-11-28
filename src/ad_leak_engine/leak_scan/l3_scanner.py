@@ -71,10 +71,25 @@ class L3SiteScanner(AbstractLeakScanner):
         
         if 'detect_no_mobile_viewport' in globals() and html_content and detect_no_mobile_viewport(html_content):
             leaks.append(Leak(page_id=page.id, tier="L3", signal="no_mobile_viewport", severity=0.9, recommendation="Add <meta name='viewport'> tag", evidence={}))
-        if 'detect_broken_assets' in globals() and detect_broken_assets(net_log):
-            leaks.append(Leak(page_id=page.id, tier="L3", signal="broken_assets", severity=0.6, recommendation="Fix 404s in critical path", evidence={}))
-        if 'detect_mixed_content' in globals() and html_content and detect_mixed_content(html_content):
-            leaks.append(Leak(page_id=page.id, tier="L3", signal="mixed_content", severity=0.7, recommendation="Serve all assets over HTTPS", evidence={}))
+
+        if 'detect_broken_assets' in globals():
+            broken = detect_broken_assets(net_log, page.url)
+            if broken:
+                leaks.append(Leak(
+                    page_id=page.id, tier="L3", signal="broken_assets", severity=0.6,
+                    recommendation="Fix 404s in critical path.",
+                    evidence={"count": len(broken), "samples": broken[:5]}
+                ))
+
+        if 'detect_mixed_content' in globals() and html_content:
+            mixed = detect_mixed_content(html_content)
+            if mixed:
+                leaks.append(Leak(
+                    page_id=page.id, tier="L3", signal="mixed_content", severity=0.7,
+                    recommendation="Serve all assets over HTTPS.",
+                    evidence={"count": len(mixed), "samples": mixed}
+                ))
+
         if 'detect_no_ssl' in globals() and detect_no_ssl(url):
             leaks.append(Leak(page_id=page.id, tier="L3", signal="no_ssl", severity=0.95, recommendation="Install valid SSL certificate", evidence={}))
 
@@ -85,19 +100,48 @@ class L3SiteScanner(AbstractLeakScanner):
 def detect_no_mobile_viewport(html) -> bool:
     return '<meta name="viewport"' not in html.lower()
 
-def detect_broken_assets(network_log) -> bool:
-    # Check for 404s in critical path
-    return any(req.get("status") == 404 for req in network_log.get("requests", []))
+def detect_broken_assets(network_log, page_url: str = "") -> list[dict]:
+    """Returns list of offenders instead of boolean."""
+    from urllib.parse import urlparse
+    offenders = []
+    page_host = urlparse(page_url).netloc.lower() if page_url else ""
+    
+    for req in network_log.get("requests", []) or []:
+        if not isinstance(req, dict): continue
+        if req.get("status") != 404: continue
+        
+        url = str(req.get("url", ""))
+        host = urlparse(url).netloc.lower()
+        rt = req.get("rt") or req.get("resource_type") or "unknown"
+        
+        # Critical path filter
+        critical = False
+        if page_host and host == page_host: critical = True
+        if rt in ("script", "stylesheet", "image", "document", "xhr", "fetch"): critical = True
+        
+        if critical:
+            offenders.append({
+                "url": url,
+                "status": 404,
+                "resource_type": rt,
+                "host": host,
+                "first_party": host == page_host
+            })
+    return offenders
 
-def detect_mixed_content(html) -> bool:
-    """Top 1 detector: flag only real insecure http:// resources (src/href).
-    Ignores xmlns/w3.org namespaces, comments, and non-HTTPS pages."""
-    if not html or 'https://' not in html:
-        return False
-    import re as _re
-    pattern = _re.compile(r'(?:src|href)\s*=\s*["\']http://(?!www\.w3\.org)', _re.IGNORECASE)
-    return bool(pattern.search(html))
+def detect_mixed_content(html: str) -> list[dict]:
+    """Returns matched insecure resources."""
+    if not html or "https://" not in html: return []
+    import re
+    pattern = re.compile(r'(?:src|href|poster|srcset)\s*=\s*["\']http://(?!www\.w3\.org)([^"\']+)', re.IGNORECASE)
+    offenders = []
+    seen = set()
+    for m in pattern.finditer(html):
+        url = m.group(0)
+        if url in seen: continue
+        seen.add(url)
+        offenders.append({"match": url[:200], "scheme": "http"})
+    return offenders[:10]
 
 def detect_no_ssl(url) -> bool:
     return url.startswith("http://")
-

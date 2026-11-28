@@ -83,3 +83,23 @@ ale_audit_*/
 Reports
 Remain.txt
 output/
+*.bak*
+
+# Ad-Leak-Engine release hygiene [SEED: 2399]
+*.bak
+*.bak_*
+*.bak.*
+*.bak_2399
+*.j2bak
+*.pybak
+*backuprecent*
+
+output/
+data/cache/
+data/ledger_2399/
+data/quarantine/
+data/baseline_2399/
+_investigation_*/
+_structural_map_*/
+*.log
+celery_new.log

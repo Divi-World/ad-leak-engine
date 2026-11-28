@@ -39,9 +39,11 @@ import hashlib
 from src.ad_leak_engine.leak_scan import pixel_forensics as pf
 from pathlib import Path
 import os
+from ..shared.constants import SEED_NUMBER
 
 # --- CRITICAL FIX: Define Logger BEFORE any usage ---
 logger = logging.getLogger("ad_leak_engine.leak_scan.l2_probe")  # child of engine logger -> reaches logs/engine.log
+
 # [RW-4] lazy intent import (try/except: if import fails, empty fallback, no crash)
 try:
     from src.ad_leak_engine.shared.intent import (
@@ -113,79 +115,75 @@ def _env_int(name: str, default: int, lo: int, hi: int) -> int:
 
 FUNNEL_TARGET_ITEMS = _env_int("ADLEAK_FUNNEL_ITEMS", 2, 1, 6)
 FUNNEL_MAX_ITEMS = _env_int("ADLEAK_FUNNEL_MAX_ITEMS", 4, 1, 8)
+
 # ---------------------------------------------------------------------- #
 # MODULE-LEVEL: JavaScript that intercepts fbq() before any page script
 # runs and stores every call with its payload on window.__fbq_captured.
 # ---------------------------------------------------------------------- #
 FBQ_INTERCEPTOR_JS = r"""
 (function() {
-  if (window.__fbq_interceptor_installed) return;
-  window.__fbq_interceptor_installed = true;
-  window.__fbq_captured = [];
-  window.__fbq_meta = {mode:'transparent', assignments:0, real_impl_seen:false, loader_scripts:0};
-  var cache = new WeakMap();
-
-  function clone(x){ try { return JSON.parse(JSON.stringify(x)); } catch(e){ return String(x); } }
-
-  function record(args){
+    if (window.__fbq_interceptor_installed) return;
+    window.__fbq_interceptor_installed = true;
+    window.__fbq_captured = [];
+    window.__fbq_meta = {mode:'transparent', assignments:0, real_impl_seen:false, loader_scripts:0};
+    var cache = new WeakMap();
+    function clone(x){ try { return JSON.parse(JSON.stringify(x)); } catch(e){ return String(x); } }
+    function record(args){
+        try {
+            var a = args, form = 'call';
+            if (a.length === 1 && Array.isArray(a[0])) { a = a[0]; form = 'push'; }
+            if (!a || !a.length || typeof a[0] !== 'string') return;
+            var r = {ts: Date.now(), call_type: a[0], form: form, args: []};
+            for (var i=1;i<a.length;i++){
+                var v = a[i];
+                r.args.push(v !== null && typeof v === 'object' ? clone(v) : v);
+            }
+            window.__fbq_captured.push(r);
+        } catch(e){}
+    }
+    function wrap(fn){
+        if (typeof fn !== 'function') return fn;
+        if (cache.has(fn)) return cache.get(fn);
+        var p;
+        var h = {
+            apply: function(t, th, args){ record(args); return Reflect.apply(t, th, args); },
+            get:   function(t, k){ var v = t[k]; return (v === t) ? p : v; },
+            set:   function(t, k, v){
+                if (k === 'callMethod' || k === 'instance') window.__fbq_meta.real_impl_seen = true;
+                t[k] = v; return true;
+            }
+        };
+        p = new Proxy(fn, h);
+        cache.set(fn, p);
+        return p;
+    }
+    function trap(name){
+        var cur;
+        try {
+            Object.defineProperty(window, name, {
+                configurable: true,
+                get: function(){ return cur; },
+                set: function(v){
+                    window.__fbq_meta.assignments++;
+                    if (v && (v.callMethod || v.instance)) window.__fbq_meta.real_impl_seen = true;
+                    cur = wrap(v);
+                }
+            });
+        } catch(e){}
+    }
+    trap('fbq'); trap('_fbq');
     try {
-      var a = args, form = 'call';
-      if (a.length === 1 && Array.isArray(a[0])) { a = a[0]; form = 'push'; }
-      if (!a || !a.length || typeof a[0] !== 'string') return;
-      var r = {ts: Date.now(), call_type: a[0], form: form, args: []};
-      for (var i=1;i<a.length;i++){
-        var v = a[i];
-        r.args.push(v !== null && typeof v === 'object' ? clone(v) : v);
-      }
-      window.__fbq_captured.push(r);
+        new MutationObserver(function(muts){
+            for (var i=0;i<muts.length;i++){
+                var ns = muts[i].addedNodes || [];
+                for (var j=0;j<ns.length;j++){
+                    var n = ns[j];
+                    if (n && n.tagName === 'SCRIPT' && /fbevents\.js/.test(n.src || ''))
+                        window.__fbq_meta.loader_scripts++;
+                }
+            }
+        }).observe(document, {childList:true, subtree:true});
     } catch(e){}
-  }
-
-  function wrap(fn){
-    if (typeof fn !== 'function') return fn;
-    if (cache.has(fn)) return cache.get(fn);
-    var p;
-    var h = {
-      apply: function(t, th, args){ record(args); return Reflect.apply(t, th, args); },
-      get:   function(t, k){ var v = t[k]; return (v === t) ? p : v; },
-      set:   function(t, k, v){
-               if (k === 'callMethod' || k === 'instance') window.__fbq_meta.real_impl_seen = true;
-               t[k] = v; return true;
-             }
-    };
-    p = new Proxy(fn, h);
-    cache.set(fn, p);
-    return p;
-  }
-
-  function trap(name){
-    var cur;
-    try {
-      Object.defineProperty(window, name, {
-        configurable: true,
-        get: function(){ return cur; },
-        set: function(v){
-          window.__fbq_meta.assignments++;
-          if (v && (v.callMethod || v.instance)) window.__fbq_meta.real_impl_seen = true;
-          cur = wrap(v);
-        }
-      });
-    } catch(e){}
-  }
-  trap('fbq'); trap('_fbq');
-
-  try {
-    new MutationObserver(function(muts){
-      for (var i=0;i<muts.length;i++){
-        var ns = muts[i].addedNodes || [];
-        for (var j=0;j<ns.length;j++){
-          var n = ns[j];
-          if (n && n.tagName === 'SCRIPT' && /fbevents\.js/.test(n.src || ''))
-            window.__fbq_meta.loader_scripts++;
-        }
-      }
-    }).observe(document, {childList:true, subtree:true});
-  } catch(e){}
 })();
 """
 
@@ -257,12 +255,11 @@ class L2LiveProbe:
             return page.evaluate(expression)
         return page.evaluate(expression, arg)
 
-
     def _extract_pixel_id_from_network(self, all_requests) -> str | None:
         """
         Extract the Meta pixel ID from any captured network request.
         When fbevents.js loads, Meta ALWAYS requests:
-        https://connect.facebook.net/signals/config/<PIXEL_ID>
+          https://connect.facebook.net/signals/config/<PIXEL_ID>
         That request is captured by page.on("response") regardless of whether
         fbq('init') fires. The pixel ID is literally in the URL path.
         This survives:
@@ -308,6 +305,7 @@ class L2LiveProbe:
         fb_js_loaded = False
         captures = []
         absent_since = None
+
         while time.time() < deadline:
             if not fb_js_loaded:
                 fb_js_loaded = any(
@@ -328,6 +326,7 @@ class L2LiveProbe:
                 })""") or {}
             except Exception:
                 captures = []
+
             # Evidence-based early exit: shim active, no fbq, no loader script, no request.
             if (state.get("shim") and state.get("fn") == "undefined"
                     and not state.get("loaders") and not fb_js_loaded):
@@ -339,6 +338,7 @@ class L2LiveProbe:
                     return []
             else:
                 absent_since = None
+
             time.sleep(0.5)
 
         # Last-resort synthesis: fbevents.js loaded but no fbq('init') was called.
@@ -362,6 +362,7 @@ class L2LiveProbe:
                 if not synthetic_pid:
                     # Try to recover from config bundle URL we already captured
                     synthetic_pid = self._extract_pixel_id_from_network(all_requests)
+
                 if synthetic_pid:
                     logger.info(f"[FBQ_WAIT] Synthesizing fbq('init', '{synthetic_pid}')")
                     self._mw(page, f"""() => {{
@@ -381,6 +382,7 @@ class L2LiveProbe:
                         logger.info(f"[FBQ_WAIT] Synthetic init succeeded. Captured {len(captures)} call(s) [TAGGED synthetic].")
             except Exception as e:
                 logger.debug(f"[FBQ_WAIT] Synthetic init failed: {e}")
+
         return captures or []
 
     # ------------------------------------------------------------------ #
@@ -412,6 +414,7 @@ class L2LiveProbe:
             result["meta_config_http_status"] = resp.status_code
             result["meta_config_size_bytes"] = len(text)
             result["meta_config_has_pixel_ref"] = ("pixelId" in text or "fbq" in text)
+
             if resp.status_code == 404:
                 result["verdict"] = "invalid_format_or_dead"
                 result["reason"] = "Meta config endpoint returned 404 — ID does not exist"
@@ -430,6 +433,7 @@ class L2LiveProbe:
         except Exception as e:
             result["verdict"] = "exception"
             result["reason"] = f"{type(e).__name__}: {str(e)[:200]}"
+
         logger.info(
             f"[VALIDATE] pixel={pixel_id} verdict={result['verdict']} "
             f"(HTTP {result['meta_config_http_status']}, {result['meta_config_size_bytes']} bytes)"
@@ -471,6 +475,7 @@ class L2LiveProbe:
         pixel_fired = funnel_log.get("pixel_fired", False)
         events_observed = funnel_log.get("fbq_events_observed") or []
         capi_events = funnel_log.get("capi_events") or []
+
         if not funnel_log.get("detected_pixel_id"):
             return "unknown"
         if verdict == "invalid_format_or_dead":
@@ -503,6 +508,7 @@ class L2LiveProbe:
         out["synthetic_fbq_generated"] = False
         if not captures:
             return out
+
         captures = [c for c in captures if isinstance(c, dict)]
         real = [c for c in captures if not c.get("synthetic")]
         out["synthetic_fbq_generated"] = len(real) != len(captures)
@@ -510,11 +516,13 @@ class L2LiveProbe:
             # Probe-generated only: never counts as merchant event coverage.
             return out
         captures = real
+
         out["has_event_data"] = True
         track_events = []
         purchase_events = []
         checkout_events = []
         add_to_cart_events = []
+
         for record in captures:
             try:
                 call_type = record.get("call_type")
@@ -534,6 +542,7 @@ class L2LiveProbe:
                         evt_name = str(args[0]) if args[0] else ""
                         payload = args[1] if len(args) >= 2 and isinstance(args[1], dict) else {}
                         event_id = args[2] if len(args) >= 3 else payload.get("eventID")
+
                     track_events.append(evt_name)
                     if evt_name == "Purchase":
                         purchase_events.append(payload)
@@ -541,12 +550,15 @@ class L2LiveProbe:
                         checkout_events.append(payload)
                     elif evt_name == "AddToCart":
                         add_to_cart_events.append(payload)
+
                     if event_id:
                         out["fbq_events_with_event_id"].append({"event": evt_name, "event_id": event_id})
+
                     if self._payload_has_unhashed_pii(payload):
                         out["has_unhashed_pii"] = True
             except Exception as e:
                 logger.debug(f"[FBQ_ANALYZE] Skipped malformed record: {e}")
+
         out["has_purchase_event"] = len(purchase_events) > 0
         out["has_initiate_checkout"] = len(checkout_events) > 0
         out["has_add_to_cart"] = len(add_to_cart_events) > 0
@@ -582,11 +594,11 @@ class L2LiveProbe:
         return """
 Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
 Object.defineProperty(navigator, 'plugins', {
-get: () => [
-{ name: "Chrome PDF Plugin", filename: "internal-pdf-viewer" },
-{ name: "Chrome PDF Viewer", filename: "mhjfbmdgcfjbbpaeojofohoefgiehjai" },
-{ name: "Native Client", filename: "internal-nacl-plugin" }
-]
+    get: () => [
+        { name: "Chrome PDF Plugin", filename: "internal-pdf-viewer" },
+        { name: "Chrome PDF Viewer", filename: "mhjfbmdgcfjbbpaeojofohoefgiehjai" },
+        { name: "Native Client", filename: "internal-nacl-plugin" }
+    ]
 });
 Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
 Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });
@@ -596,21 +608,21 @@ Object.defineProperty(navigator, 'deviceMemory', { get: () => 8 });
 Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 8 });
 const originalGetParameter = WebGLRenderingContext.prototype.getParameter;
 WebGLRenderingContext.prototype.getParameter = function(parameter) {
-if (parameter === 37445) return 'Intel Inc.';
-if (parameter === 37446) return 'Intel Iris OpenGL Engine';
-return originalGetParameter.call(this, parameter);
+    if (parameter === 37445) return 'Intel Inc.';
+    if (parameter === 37446) return 'Intel Iris OpenGL Engine';
+    return originalGetParameter.call(this, parameter);
 };
 const originalCreateOscillator = AudioContext.prototype.createOscillator;
 AudioContext.prototype.createOscillator = function() {
-const osc = originalCreateOscillator.call(this);
-osc.frequency.value += Math.random() * 0.01;
-return osc;
+    const osc = originalCreateOscillator.call(this);
+    osc.frequency.value += Math.random() * 0.01;
+    return osc;
 };
 const originalPermissionsQuery = navigator.permissions.query.bind(navigator.permissions);
 navigator.permissions.query = (parameters) => (
-parameters.name === 'notifications' ?
-Promise.resolve({ state: Notification.permission }) :
-originalPermissionsQuery(parameters)
+    parameters.name === 'notifications' ?
+        Promise.resolve({ state: Notification.permission }) :
+        originalPermissionsQuery(parameters)
 );
 """
 
@@ -635,6 +647,7 @@ originalPermissionsQuery(parameters)
     def _attribute_events_per_pixel(self, merged_log: dict) -> dict:
         """Per-pixel event coverage. A site with two pixels can leak on one only."""
         per = {}
+
         def slot(pid):
             pid = str(pid or "unknown")
             return per.setdefault(pid, {
@@ -643,6 +656,7 @@ originalPermissionsQuery(parameters)
                 "has_purchase_event": False, "has_unhashed_pii": False,
                 "sources": [],
             })
+
         for e in (merged_log.get("meta_tr_events") or []):
             s = slot(e.get("pixel_id"))
             ev = e.get("event")
@@ -655,6 +669,7 @@ originalPermissionsQuery(parameters)
                             ("Purchase","has_purchase_event")):
                 if ev == k:
                     s[flag] = True
+
         for c in (merged_log.get("fbq_raw_calls") or []):
             if not isinstance(c, dict):
                 continue
@@ -672,6 +687,7 @@ originalPermissionsQuery(parameters)
                 ev = a[0]
                 payload = a[1] if len(a) >= 2 and isinstance(a[1], dict) else {}
                 eid = a[2] if len(a) >= 3 else payload.get("eventID")
+
             s = slot(pid)
             if "fbq_capture" not in s["sources"]:
                 s["sources"].append("fbq_capture")
@@ -690,11 +706,13 @@ originalPermissionsQuery(parameters)
                     s["has_unhashed_pii"] = True
             except Exception:
                 pass
+
         for e in (merged_log.get("detected_pixel_ids") or []):
             s = slot(e.get("pixel_id"))
             for sc in (e.get("sources") or []):
                 if sc not in s["sources"]:
                     s["sources"].append(sc)
+
         # [RW-4_LEAD_FLOW] additive annotation: tag slots with lead-intent coverage.
         # Existing fields (has_add_to_cart, has_initiate_checkout, has_purchase_event,
         # has_unhashed_pii, events, event_ids, sources) are untouched by this block.
@@ -710,6 +728,7 @@ originalPermissionsQuery(parameters)
                 _slot["lead_events_matched"] = _matched
                 _slot["lead_event_coverage"] = (len(_matched) / len(_expected)) if _expected else 0.0
             logger.info(f"[RW-4_LEAD_FLOW] intent={_intent} expected={_expected} pixels={list(per.keys())}")
+
         logger.info(f"[PER_PIXEL] {json.dumps(per, default=str)[:2000]}")
         return per
 
@@ -751,12 +770,13 @@ originalPermissionsQuery(parameters)
         for _ex in reversed(merged_log.get("observed_exits") or []):
             _u = str(_ex.get("to") or "")
             if any(k in _u.lower() for k in ("/login", "/signin", "/sign-in",
-                                            "login_challenge", "/oauth", "/sso")):
+                                              "login_challenge", "/oauth", "/sso")):
                 target = _u
                 break
         if not target:
             out["verdict"] = "no_auth_exit_observed"
             return out
+
         origin = page.url
         out["attempted"], out["url"] = True, target
         try:
@@ -766,9 +786,11 @@ originalPermissionsQuery(parameters)
             out["verdict"] = "auth_page_unreachable"
             out["error"] = str(e)[:160]
             return out
+
         self._record_meta_delta(merged_log, all_requests, page, "auth_page")
         caps = self._wait_for_fbq_and_capture(page, all_requests, timeout=12)
         self._merge_funnel_captures(merged_log, caps, "auth_page")
+
         snap = self._snapshot_gate(page)
         btns = snap.get("buttons") or []
         out["controls"] = [x.get("text") for x in btns][:25]
@@ -776,10 +798,12 @@ originalPermissionsQuery(parameters)
         grx = re.compile(r"guest|without an account|no account|skip (sign|log)", re.I)
         cands = [x for x in btns if not x.get("disabled")
                  and grx.search(str(x.get("text") or ""))]
+
         merged_log.setdefault("auth_page_evidence", []).append(
             {"url": target, "controls": out["controls"], "markers": out["markers"]})
         logger.info(f"[AUTH_RECON/{runner_name}] {target[:110]} "
                     f"controls={json.dumps(out['controls'])[:500]}")
+
         flow = ("checkout", "/basket", "/bag", "/cart", "/trolley", "/payment", "demandware")
         for c in cands[:2]:
             try:
@@ -789,7 +813,7 @@ originalPermissionsQuery(parameters)
                         loc.evaluate("(el) => el.click()")
                 except Exception:
                     loc.evaluate("(el) => el.click()")
-                    time.sleep(4)
+                time.sleep(4)
             except Exception as e:
                 logger.debug(f"[AUTH_RECON/{runner_name}] guest click failed: {e}")
                 continue
@@ -802,6 +826,7 @@ originalPermissionsQuery(parameters)
             if ok:
                 out["guest_found"], out["verdict"] = True, "guest_path_available"
                 return out
+
         out["verdict"] = "auth_required_no_guest_path"
         try:
             page.goto(origin, wait_until="domcontentloaded", timeout=30000)
@@ -818,26 +843,30 @@ originalPermissionsQuery(parameters)
         btns = snap.get("buttons") or []
         inputs = snap.get("inputs") or []
         out = {"kind": None, "url": url, "guest_controls": [], "auth_markers": []}
+
         for _ex in (merged_log.get("observed_exits") or []):
             _eu = str(_ex.get("to", "")).lower()
             if any(k in _eu for k in ("/login", "/signin", "/sign-in", "login_challenge", "/oauth", "/sso")):
                 if "auth_exit_observed" not in out["auth_markers"]:
                     out["auth_markers"].append("auth_exit_observed")
                 out["auth_exit_url"] = _ex.get("to")
+
         if any(k in url for k in ("/login", "/signin", "/sign-in", "/auth",
-                                  "login_challenge", "/oauth", "/sso", "/session")):
+                                   "login_challenge", "/oauth", "/sso", "/session")):
             out["auth_markers"].append("auth_url")
         if any(f.get("type") == "password" for f in inputs):
             out["auth_markers"].append("password_field")
         if any(k in body for k in ("sign in", "log in", "create an account",
-                                   "enter your password", "email address")):
+                                    "enter your password", "email address")):
             out["auth_markers"].append("auth_text")
+
         grx = re.compile(r"guest|without an account|no account|continue as guest|"
                          r"checkout as guest|skip (sign|log)", re.I)
         for x in btns:
             t = str(x.get("text", ""))
             if grx.search(t) and not x.get("disabled"):
                 out["guest_controls"].append({"idx": x["idx"], "text": t})
+
         if any(k in body for k in ("captcha", "verify you are human", "are you a robot")):
             out["kind"] = "captcha"
         elif out["auth_markers"]:
@@ -846,6 +875,7 @@ originalPermissionsQuery(parameters)
             out["kind"] = "minimum_spend"
         elif "out of stock" in body or "delivery unavailable" in body:
             out["kind"] = "stock_or_delivery"
+
         out["guest_available"] = bool(out["guest_controls"])
         merged_log.setdefault("checkout_blockers", []).append(dict(out, ts=time.time()))
         logger.info(f"[BLOCKER/{runner_name}] {json.dumps(out, default=str)[:900]}")
@@ -865,7 +895,7 @@ originalPermissionsQuery(parameters)
                         loc.evaluate("(el) => el.click()")
                 except Exception:
                     loc.evaluate("(el) => el.click()")
-                    time.sleep(4)
+                time.sleep(4)
             except Exception as e:
                 logger.debug(f"[GUEST/{runner_name}] click failed: {e}")
                 continue
@@ -931,6 +961,7 @@ originalPermissionsQuery(parameters)
             out["iframes"] = probe.get("iframes", [])
         except Exception as e:
             out["probe_error"] = str(e)
+
         snap = self._snapshot_gate(page)
         m = snap.get("markers", {})
         out["url"] = snap.get("url")
@@ -945,6 +976,7 @@ originalPermissionsQuery(parameters)
         _url_surface = any(k in _url_l for k in ("/payment", "/billing", "/checkout/payment", "/basket/payment"))
         out["reached"] = bool(_hard_surface or (_url_surface and m.get("has_continue_payment")))
         out["provider_mentions_only"] = bool(out["providers"] and not _hard_surface and not _url_surface)
+
         merged_log["payment_stage"] = out
         self._record_meta_delta(merged_log, all_requests, page, "payment_stage")
         caps = self._wait_for_fbq_and_capture(page, all_requests, timeout=20)
@@ -952,7 +984,6 @@ originalPermissionsQuery(parameters)
         logger.info(f"[PAYMENT/{runner_name}] reached={out['reached']} "
                     f"providers={out['providers']} card_fields={len(out['card_surface'])} url={out['url']}")
         return out
-
 
     def _pixel_census(self, merged_log: dict) -> dict:
         out = pf.build_census(merged_log, self._validate_pixel_via_config)
@@ -989,6 +1020,7 @@ originalPermissionsQuery(parameters)
             m3 = RE_CAPI_URL.search(u)
             if m3:
                 add(m3.group(1), "capi_graph")
+
         for c in (merged_log.get("fbq_raw_calls") or []):
             if not isinstance(c, dict):
                 continue
@@ -1000,6 +1032,7 @@ originalPermissionsQuery(parameters)
                 add(a[0], "fbq_init")
             elif ct in ("trackSingle", "trackSingleCustom"):
                 add(a[0], "fbq_track_single")
+
         out = sorted(found.values(), key=lambda x: (-x["hits"], x["pixel_id"]))
         logger.info(f"[PIXEL_SET] {json.dumps(out)}")
         return out
@@ -1030,11 +1063,13 @@ originalPermissionsQuery(parameters)
             urls.append(u)
         if not urls:
             return []
+
         logger.info(f"[TEALIUM] {len(urls)} tag file(s) discovered from live traffic")
         out = {}
         _prio = sorted(urls, key=lambda x: (0 if re.search(r"utag\.\d+\.js", x) else 1, x))
         logger.info(f"[TEALIUM_ORDER] {len(_prio)} unique file(s); "
                     f"fetching {min(len(_prio), 24)} (numbered tag configs first)")
+
         for u in _prio[:24]:
             try:
                 resp = None
@@ -1049,21 +1084,26 @@ originalPermissionsQuery(parameters)
                         logger.info(f"[TEALIUM_RETRY] {self._fn_pre(u)} attempt {_att + 1} failed "
                                     f"({type(_fe).__name__}); retrying with {_tmo * 2}s budget")
                         time.sleep(1.0 + _att)
+
                 if resp.status_code != 200:
                     logger.warning(f"[TEALIUM_HTTP] {resp.status_code} {u[:110]}")
                     continue
+
                 body = resp.text or ""
                 low = body.lower()
                 _fn = u.split(chr(63))[0].rsplit(chr(47),1)[-1]
+
                 if not any(k in low for k in ("fbq", "facebook", "pixel")):
                     logger.info(f"[TEALIUM_SKIP] no meta keyword in {_fn} "
                                 f"({len(body)} bytes)")
                     continue
+
                 cands = set(RE_FBQ_INIT.findall(body))
                 for m in re.finditer(r"\b(\d{15,16})\b", body):
                     ctx = low[max(0, m.start() - 220):m.start() + 220]
                     if any(k in ctx for k in ("fbq", "facebook", "pixel")):
                         cands.add(m.group(1))
+
                 for pid in cands:
                     sc = self._score_pixel_probability(pid, "TEALIUM_TAG")
                     if sc <= 0.5:
@@ -1072,12 +1112,15 @@ originalPermissionsQuery(parameters)
                     if u not in e["sources"]:
                         e["sources"].append(u)
                     logger.info(f"[TEALIUM] pixel={pid} file={_fn}")
+
                 if not cands:
                     logger.info(f"[TEALIUM_NOCAND] {_fn} keyword gate passed, no candidate ID ({len(body)} bytes)")
                 elif not any(self._score_pixel_probability(p, "TEALIUM_TAG") > 0.5 for p in cands):
                     logger.info(f"[TEALIUM_REJECTED] {_fn} {len(cands)} candidate(s) below score threshold ({len(body)} bytes)")
+
             except Exception as e:
                 logger.warning(f"[TEALIUM_FAIL] {u[:110]}: {type(e).__name__}: {str(e)[:120]}")
+
         return sorted(out.values(), key=lambda x: -x["score"])
 
     def _handle_consent(self, page, merged_log: dict, runner_name: str) -> dict:
@@ -1091,6 +1134,7 @@ originalPermissionsQuery(parameters)
         btns = snap.get("buttons") or []
         texts = [str(x.get("text", "")).strip().lower() for x in btns]
         classes = " ".join(str(x.get("cls", "")) for x in btns).lower()
+
         cmp_context = (
             any(t in ("required only", "let me choose", "reject all", "manage preferences") for t in texts)
             or "onetrust" in classes or "cookie-setting-link" in classes
@@ -1102,6 +1146,7 @@ originalPermissionsQuery(parameters)
             or any(_t in ("accept selection", "confirm my choices", "save and accept",
                           "customize", "cookie settings", "privacy settings") for _t in texts)
         )
+
         pats = [
             (r"^accept all", "onetrust"),
             (r"^allow all", "generic"),
@@ -1123,6 +1168,7 @@ originalPermissionsQuery(parameters)
             (r"^accept all services$", "usercentrics"),
             (r"^agree to all$", "didomi"),
         ]
+
         pick = None
         for pat, vendor in pats:
             for x in btns:
@@ -1134,6 +1180,7 @@ originalPermissionsQuery(parameters)
                     break
             if pick:
                 break
+
         if pick:
             x, vendor = pick
             out["detected"], out["control"] = vendor, x.get("text")
@@ -1147,6 +1194,7 @@ originalPermissionsQuery(parameters)
                 time.sleep(2.5)
             except Exception as e:
                 logger.debug(f"[CONSENT/{runner_name}] inventory click failed: {e}")
+
         if not out["granted"]:
             for sel in ("#onetrust-accept-btn-handler",
                         "#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll",
@@ -1176,6 +1224,7 @@ originalPermissionsQuery(parameters)
                         break
                 except Exception:
                     continue
+
         try:
             st = self._mw(page, """() => {
                 const dl = Array.isArray(window.dataLayer) ? window.dataLayer : [];
@@ -1192,6 +1241,7 @@ originalPermissionsQuery(parameters)
                 return {consent_entries: seen, any_granted: granted,
                         banner_present: !!document.querySelector('#onetrust-banner-sdk, #CybotCookiebotDialog')};
             }""") or {}
+
             _post = self._snapshot_gate(page)
             _pt = [str(x.get("text", "")).strip().lower() for x in (_post.get("buttons") or [])]
             out["banner_dismissed"] = not any(
@@ -1199,6 +1249,7 @@ originalPermissionsQuery(parameters)
                 or t.startswith("accept all") or t.startswith("allow all")
                 for t in _pt
             )
+
             try:
                 _ck = self._mw(page, "() => (document.cookie.match(/OptanonConsent=([^;]*)/)||[])[1] || ''") or ""
                 import urllib.parse as _up
@@ -1207,6 +1258,7 @@ originalPermissionsQuery(parameters)
                 out["cookie_granted"] = bool(out["optanon_groups"] and ":1" in out["optanon_groups"])
             except Exception:
                 out["cookie_granted"] = False
+
             try:
                 _all_ck = self._mw(page, "() => document.cookie") or ""
                 _names = [c.split("=")[0].strip() for c in _all_ck.split(";") if "=" in c]
@@ -1218,12 +1270,14 @@ originalPermissionsQuery(parameters)
                                          if any(n.startswith(v) or v in n for v in _VN)]
             except Exception:
                 out["vendor_cookies"] = []
+
             out["verified"] = bool(out["granted"] and (st.get("any_granted")
-                                 or out["banner_dismissed"] or out["cookie_granted"]
-                                 or bool(out.get("vendor_cookies"))))
+                                                       or out["banner_dismissed"] or out["cookie_granted"]
+                                                       or bool(out.get("vendor_cookies"))))
             out["state"] = st
         except Exception as e:
             out["state_error"] = str(e)
+
         if out["granted"]:
             logger.info(f"[CONSENT/{runner_name}] {out['detected']} via {out['control']!r} "
                         f"verified={out['verified']} state={json.dumps(out.get('state', {}))}")
@@ -1232,7 +1286,6 @@ originalPermissionsQuery(parameters)
             logger.info(f"[CONSENT/{runner_name}] no CMP control matched "
                         f"(cmp_context={cmp_context}, buttons={len(btns)})")
         return out
-
 
     def _resolve_gtm_container_pixels(self, gtm_id: str, referer_url: str) -> list[tuple[str, float]]:
         if not cffi_requests:
@@ -1267,6 +1320,7 @@ originalPermissionsQuery(parameters)
                     score = self._score_pixel_probability(vm, "VAR_ASSIGN")
                     if score > 0.5:
                         candidates.append((vm, score))
+
                 dl_pattern = re.compile(r'\{\s*"value"\s*:\s*"(\d{10,16})"\s*,\s*"type"\s*:\s*"constant"\s*\}', re.IGNORECASE)
                 dl_matches = dl_pattern.findall(body)
                 for dm in dl_matches:
@@ -1277,6 +1331,7 @@ originalPermissionsQuery(parameters)
                             score = self._score_pixel_probability(dm, "DATA_LAYER_CONTEXT")
                             if score > 0.4:
                                 candidates.append((dm, score))
+
                 # NEW: vtp_map structure (multi-region Meta Pixel lookup tables)
                 # Pattern: ["map","key","us","value","1689016458013442"]
                 vtp_map_pattern = re.compile(
@@ -1289,8 +1344,10 @@ originalPermissionsQuery(parameters)
                     if score > 0.5:
                         candidates.append((pid, score))
                     logger.info(f"[GTM_RESOLVE] vtp_map region={region} pixel={pid}")
+
         except Exception as e:
             logger.debug(f"GTM Resolution failed for {gtm_id}: {e}")
+
         candidates.sort(key=lambda x: x[1], reverse=True)
         return candidates
 
@@ -1298,9 +1355,11 @@ originalPermissionsQuery(parameters)
         candidates = []
         if not cffi_requests:
             return []
+
         script_tags = re.findall(r'<script[^>]*src=["\']([^"\']+)["\'][^>]*>', html_content, re.IGNORECASE)
         link_tags = re.findall(r'<link[^>]*href=["\']([^"\']+)["\'][^>]*rel=["\']stylesheet["\']', html_content, re.IGNORECASE)
         asset_urls = set()
+
         for url in script_tags + link_tags:
             if url.startswith('//'):
                 full_url = f"https:{url}"
@@ -1312,8 +1371,10 @@ originalPermissionsQuery(parameters)
                 continue
             if '.js' in full_url.lower() or '.css' in full_url.lower():
                 asset_urls.add(full_url)
+
         logger.info(f"[UNIVERSAL_SCAN] Found {len(asset_urls)} candidate assets.")
         proxy_cfg = self.tor_daemon.get_proxy_config()
+
         for asset_url in list(asset_urls)[:10]:
             try:
                 resp = cffi_requests.get(asset_url, impersonate="chrome120", timeout=8, proxies=proxy_cfg)
@@ -1338,6 +1399,7 @@ originalPermissionsQuery(parameters)
                             logger.info(f"[ASSET_DECODE] recovered pixel={pid}")
             except Exception as e:
                 logger.debug(f"[UNIVERSAL_SCAN] Failed {asset_url}: {e}")
+
         best = {}
         for pid, sc in candidates:
             if pid not in best or sc > best[pid]:
@@ -1369,12 +1431,22 @@ originalPermissionsQuery(parameters)
                 time.sleep(2)
         return None, "tor_fetch_failed_all_attempts"
 
+    def _attach_requests(self, network_log: dict, requests_log: list | None) -> dict:
+        if requests_log is not None:
+            network_log["requests"] = requests_log
+            network_log["requests_binding_status"] = "bound"
+        else:
+            network_log.setdefault("requests", [])
+            network_log["requests_binding_status"] = "not_initialized"
+        return network_log
+
     # ------------------------------------------------------------------ #
     # Attempt 1: Camoufox
     # ------------------------------------------------------------------ #
     def _probe_with_camoufox(self, url: str) -> dict | None:
         if not CAMOUFOX_AVAILABLE:
             return None
+
         network_log = {
             "pixel_fired": False, "requests": [], "capi_events": [],
             "detected_pixel_id": None, "gtm_id": None,
@@ -1384,9 +1456,11 @@ originalPermissionsQuery(parameters)
             "has_shared_event_id": False, "has_unhashed_pii": False,
             "fbq_events_observed": [],
         }
+        requests_log = []
+
         try:
             with Camoufox(headless=False, main_world_eval=True,
-                exclude_addons=[DefaultAddons.UBO]) as browser:
+                          exclude_addons=[DefaultAddons.UBO]) as browser:
                 context = browser.new_context()
                 try:
                     context.add_init_script("mw:" + FBQ_INTERCEPTOR_JS)
@@ -1394,7 +1468,6 @@ originalPermissionsQuery(parameters)
                     logger.debug(f"[CAMOUFOX] fbq interceptor install skipped: {e}")
                 page = context.new_page()
                 self._mark_main_world(page)
-                requests_log = []
 
                 def on_response(response):
                     req_url = response.url
@@ -1444,11 +1517,13 @@ originalPermissionsQuery(parameters)
                 page.goto(url, wait_until="domcontentloaded", timeout=45000)
                 time.sleep(3)
                 content = page.content()
+
                 if "challenges.cloudflare.com" in content or "<title>Just a moment..." in content:
                     network_log["blocked_status"] = "CF_CHALLENGE_DETECTED"
                     logger.warning("[CAMOUFOX] Blocked by Cloudflare Challenge.")
                     context.close()
-                    return network_log
+                    return self._attach_requests(network_log, requests_log)
+
                 # Network config bundle extraction FIRST (survives sandbox)
                 if not network_log.get("detected_pixel_id"):
                     net_pid = self._extract_pixel_id_from_network(requests_log)
@@ -1456,6 +1531,7 @@ originalPermissionsQuery(parameters)
                         network_log["detected_pixel_id"] = net_pid
                         network_log["pixel_fired"] = True
                         logger.info(f"[CAMOUFOX] Pixel from network: {net_pid}")
+
                 # fbq capture for event payloads
                 captures = self._wait_for_fbq_and_capture(page, requests_log, timeout=10)
                 enriched = self._analyze_fbq_captures(captures)
@@ -1467,6 +1543,7 @@ originalPermissionsQuery(parameters)
                 logger.info(f"[CAMOUFOX] Captured {len(captures)} fbq call(s); "
                             f"pixel={network_log.get('detected_pixel_id')}, "
                             f"events={enriched.get('fbq_events_observed')}")
+
                 if not network_log.get("detected_pixel_id"):
                     dom_pid = self._mw(page, """() => {
                         if (typeof fbq !== 'undefined' && fbq.queue) {
@@ -1480,9 +1557,9 @@ originalPermissionsQuery(parameters)
                     if dom_pid and self._score_pixel_probability(dom_pid, "DOM") > 0.4:
                         network_log["detected_pixel_id"] = dom_pid
                         network_log["pixel_fired"] = True
-                network_log["requests"] = requests_log
+
                 context.close()
-                return network_log
+                return self._attach_requests(network_log, requests_log)
         except Exception as e:
             logger.error(f"[CAMOUFOX] Error: {e}")
             return None
@@ -1506,17 +1583,19 @@ originalPermissionsQuery(parameters)
             "has_shared_event_id": False, "has_unhashed_pii": False,
             "fbq_events_observed": [],
         }
+        requests_log = []
+
         if not INVISIBLE_AVAILABLE:
             network_log["blocked_status"] = "INVISIBLE_NOT_INSTALLED"
-            return network_log
+            return self._attach_requests(network_log, requests_log)
+
         try:
-            with InvisiblePlaywright(seed=42) as browser:
+            with InvisiblePlaywright(seed=SEED_NUMBER) as browser:
                 page = browser.new_page()
                 try:
                     page.add_init_script(FBQ_INTERCEPTOR_JS)
                 except Exception as e:
                     logger.debug(f"[INVISIBLE] fbq interceptor install skipped: {e}")
-                requests_log = []
 
                 def on_request(req):
                     requests_log.append({"url": req.url, "method": req.method, "status": None})
@@ -1550,6 +1629,7 @@ originalPermissionsQuery(parameters)
 
                 page.on("request", on_request)
                 page.on("response", on_response)
+
                 logger.info(f"[INVISIBLE] Navigating to {url}...")
                 # Use 'domcontentloaded' first, then attempt to reach a reasonable state.
                 # 'networkidle' is too strict for sites with persistent popups or analytics beacons.
@@ -1558,17 +1638,21 @@ originalPermissionsQuery(parameters)
                 except Exception as e:
                     logger.warning(f"[INVISIBLE] Initial navigation issue: {e}. Proceeding to popup handling.")
                     resp = None
+
                 # Wait a brief moment for initial JS to execute
                 time.sleep(2)
                 # Dismiss any popups that appeared
                 self._dismiss_popups(page)
+
                 # Now try to wait for network to settle, but do not fail the whole probe if it times out
                 try:
                     page.wait_for_load_state("networkidle", timeout=15000)
                 except Exception:
                     logger.info("[INVISIBLE] networkidle not reached after popup dismissal (this is acceptable). Proceeding with current state.")
+
                 html = page.content()
                 logger.info(f"[INVISIBLE] Loaded status={resp.status if resp else None} html_len={len(html)}")
+
                 # Strict Cloudflare detection — challenges.cloudflare.com alone is a false positive
                 title_lower = (page.title() or "").lower()
                 blocked_markers = [
@@ -1582,10 +1666,12 @@ originalPermissionsQuery(parameters)
                     cf_header = resp.headers.get("cf-mitigated") if resp else None
                 except Exception:
                     pass
+
                 if cf_header == "challenge" or any(m in title_lower for m in blocked_markers):
                     network_log["blocked_status"] = "CF_CHALLENGE"
                     logger.warning(f"[INVISIBLE] Cloudflare challenge page detected (title='{page.title()}')")
-                    return network_log
+                    return self._attach_requests(network_log, requests_log)
+
                 # Network-level pixel extraction (survives GTM injection)
                 if not network_log.get("detected_pixel_id"):
                     net_pid = self._extract_pixel_id_from_network(requests_log)
@@ -1593,6 +1679,7 @@ originalPermissionsQuery(parameters)
                         network_log["detected_pixel_id"] = net_pid
                         network_log["pixel_fired"] = True
                         logger.info(f"[INVISIBLE] Pixel from network: {net_pid}")
+
                 # fbq capture for event payloads
                 captures = self._wait_for_fbq_and_capture(page, requests_log, timeout=15)
                 enriched = self._analyze_fbq_captures(captures)
@@ -1604,9 +1691,11 @@ originalPermissionsQuery(parameters)
                 logger.info(f"[INVISIBLE] Captured {len(captures)} fbq call(s); "
                             f"pixel={network_log.get('detected_pixel_id')}, "
                             f"events={enriched.get('fbq_events_observed')}")
+
                 m_gtm = RE_GTM_ID.search(html)
                 if m_gtm:
                     network_log["gtm_id"] = m_gtm.group(0)
+
                 # Inline HTML fallback
                 fbq_m = RE_FBQ_INIT.search(html)
                 if fbq_m and not network_log.get("detected_pixel_id"):
@@ -1615,6 +1704,7 @@ originalPermissionsQuery(parameters)
                         network_log["detected_pixel_id"] = pid
                         network_log["pixel_fired"] = True
                         logger.info(f"[INVISIBLE] Found Pixel in Inline HTML: {pid}")
+
                 if network_log.get("has_event_data"):
                     logger.info(f"[INVISIBLE] Event coverage: "
                                 f"ATC={network_log.get('has_add_to_cart')}, "
@@ -1622,12 +1712,13 @@ originalPermissionsQuery(parameters)
                                 f"PUR={network_log.get('has_purchase_event')}, "
                                 f"dedup={network_log.get('has_shared_event_id')}, "
                                 f"raw_PII={network_log.get('has_unhashed_pii')}")
-                network_log["requests"] = requests_log
-                return network_log
+
+                return self._attach_requests(network_log, requests_log)
+
         except Exception as e:
             logger.error(f"[INVISIBLE] Critical Error: {e}")
             network_log["blocked_status"] = "ERROR"
-            return network_log
+            return self._attach_requests(network_log, requests_log)
 
     def _dismiss_popups(self, page) -> None:
         """
@@ -1675,6 +1766,7 @@ originalPermissionsQuery(parameters)
             html = resp.text
             if "webPixelsConfigList" not in html:
                 return None
+
             # Find the array and extract it with balanced brackets
             start_idx = html.find('"webPixelsConfigList":')
             if start_idx == -1:
@@ -1682,6 +1774,7 @@ originalPermissionsQuery(parameters)
             array_start = html.find('[', start_idx)
             if array_start == -1:
                 return None
+
             bracket_count = 0
             end_idx = -1
             for i in range(array_start, len(html)):
@@ -1692,10 +1785,13 @@ originalPermissionsQuery(parameters)
                 if bracket_count == 0:
                     end_idx = i + 1
                     break
+
             if end_idx == -1:
                 return None
+
             array_str = html[array_start:end_idx]
             pixel_id = None
+
             # Strategy 1: Find the facebook_pixel configuration block directly
             # The config string contains \"pixel_id\":\"...\" and \"pixel_type\":\"facebook_pixel\"
             # We search for pixel_type facebook_pixel, then extract the nearby pixel_id
@@ -1711,6 +1807,7 @@ originalPermissionsQuery(parameters)
                 )
             if fb_type_match:
                 pixel_id = fb_type_match.group(1)
+
             # Strategy 2: Fallback — any pixel_id in an entry whose configuration contains "facebook"
             if not pixel_id:
                 # Find all configuration strings, check if they contain facebook
@@ -1721,6 +1818,7 @@ originalPermissionsQuery(parameters)
                         if pid_match:
                             pixel_id = pid_match.group(1)
                             break
+
             if pixel_id:
                 logger.info(f"[SHOPIFY_SANDBOX] Extracted Pixel ID statically: {pixel_id}")
                 return {
@@ -1750,9 +1848,13 @@ originalPermissionsQuery(parameters)
             "has_shared_event_id": False, "has_unhashed_pii": False,
             "fbq_events_observed": [],
         }
+        requests_log = []
+
         if not sync_playwright:
-            return network_log
+            return self._attach_requests(network_log, requests_log)
+
         ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
         with sync_playwright() as p:
             browser = p.chromium.launch(
                 headless=False,
@@ -1777,14 +1879,15 @@ originalPermissionsQuery(parameters)
                     "Sec-Ch-Ua-Platform": '"Windows"'
                 }
             )
+
             stealth_js = """
 Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
 Object.defineProperty(navigator, 'plugins', {
-get: () => [
-{ name: "Chrome PDF Plugin", filename: "internal-pdf-viewer" },
-{ name: "Chrome PDF Viewer", filename: "mhjfbmdgcfjbbpaeojofohoefgiehjai" },
-{ name: "Native Client", filename: "internal-nacl-plugin" }
-]
+    get: () => [
+        { name: "Chrome PDF Plugin", filename: "internal-pdf-viewer" },
+        { name: "Chrome PDF Viewer", filename: "mhjfbmdgcfjbbpaeojofohoefgiehjai" },
+        { name: "Native Client", filename: "internal-nacl-plugin" }
+    ]
 });
 Object.defineProperty(navigator, 'languages', { get: () => ['en-US', 'en'] });
 Object.defineProperty(navigator, 'platform', { get: () => 'Win32' });
@@ -1792,21 +1895,21 @@ Object.defineProperty(navigator, 'deviceMemory', { get: () => 8 });
 Object.defineProperty(navigator, 'hardwareConcurrency', { get: () => 8 });
 const originalGetParameter = WebGLRenderingContext.prototype.getParameter;
 WebGLRenderingContext.prototype.getParameter = function(parameter) {
-if (parameter === 37445) return 'Intel Inc.';
-if (parameter === 37446) return 'Intel Iris OpenGL Engine';
-return originalGetParameter.call(this, parameter);
+    if (parameter === 37445) return 'Intel Inc.';
+    if (parameter === 37446) return 'Intel Iris OpenGL Engine';
+    return originalGetParameter.call(this, parameter);
 };
 const originalCreateOscillator = AudioContext.prototype.createOscillator;
 AudioContext.prototype.createOscillator = function() {
-const osc = originalCreateOscillator.call(this);
-osc.frequency.value += Math.random() * 0.01;
-return osc;
+    const osc = originalCreateOscillator.call(this);
+    osc.frequency.value += Math.random() * 0.01;
+    return osc;
 };
-            const originalPermissionsQuery = navigator.permissions.query.bind(navigator.permissions);
+const originalPermissionsQuery = navigator.permissions.query.bind(navigator.permissions);
 navigator.permissions.query = (parameters) => (
-parameters.name === 'notifications' ?
-Promise.resolve({ state: Notification.permission }) :
-originalPermissionsQuery(parameters)
+    parameters.name === 'notifications' ?
+        Promise.resolve({ state: Notification.permission }) :
+        originalPermissionsQuery(parameters)
 );
 """
             context.add_init_script(stealth_js)
@@ -1814,8 +1917,8 @@ originalPermissionsQuery(parameters)
                 context.add_init_script(FBQ_INTERCEPTOR_JS)
             except Exception as e:
                 logger.debug(f"[GHOST] fbq interceptor install skipped: {e}")
+
             page = context.new_page()
-            requests_log = []
 
             def on_response(response):
                 req_url = response.url
@@ -1846,10 +1949,12 @@ originalPermissionsQuery(parameters)
                             network_log["detected_pixel_id"] = pid
 
             page.on("response", on_response)
+
             try:
                 logger.info(f"[GHOST] Navigating to {url}...")
                 page.goto(url, wait_until="domcontentloaded", timeout=60000)
                 content = page.content()
+
                 # Strict Cloudflare detection: challenges.cloudflare.com alone is a false positive
                 _title_ghost = (page.title() or "").lower()
                 _cf_blocked = (
@@ -1857,6 +1962,7 @@ originalPermissionsQuery(parameters)
                     or "checking your browser" in content.lower()
                     or "cf-browser-verification" in content.lower()
                 )
+
                 if _cf_blocked:
                     logger.warning("[GHOST] Detected CF Challenge. Initiating Human Simulation...")
                     try:
@@ -1877,11 +1983,14 @@ originalPermissionsQuery(parameters)
                         logger.debug(f"[GHOST] Checkbox click failed: {e}")
                     time.sleep(5)
                     content = page.content()
-                    if "challenges.cloudflare.com" in content or "<title>Just a moment..." in content:
-                        network_log["blocked_status"] = "CF_CHALLENGE_PERSISTENT"
-                        logger.error("[GHOST] Failed to bypass Cloudflare.")
-                        return network_log
-                    logger.info("[GHOST] Bypass Successful. Extracting Data...")
+
+                if "challenges.cloudflare.com" in content or "<title>Just a moment..." in content:
+                    network_log["blocked_status"] = "CF_CHALLENGE_PERSISTENT"
+                    logger.error("[GHOST] Failed to bypass Cloudflare.")
+                    return self._attach_requests(network_log, requests_log)
+
+                logger.info("[GHOST] Bypass Successful. Extracting Data...")
+
                 # Network config bundle extraction FIRST (survives sandbox)
                 if not network_log.get("detected_pixel_id"):
                     net_pid = self._extract_pixel_id_from_network(requests_log)
@@ -1889,6 +1998,7 @@ originalPermissionsQuery(parameters)
                         network_log["detected_pixel_id"] = net_pid
                         network_log["pixel_fired"] = True
                         logger.info(f"[GHOST] Pixel from network: {net_pid}")
+
                 # fbq capture for event payloads
                 captures = self._wait_for_fbq_and_capture(page, requests_log, timeout=15)
                 enriched = self._analyze_fbq_captures(captures)
@@ -1900,13 +2010,16 @@ originalPermissionsQuery(parameters)
                 logger.info(f"[GHOST] Captured {len(captures)} fbq call(s); "
                             f"pixel={network_log.get('detected_pixel_id')}, "
                             f"events={enriched.get('fbq_events_observed')}")
+
                 m_gtm = RE_GTM_ID.search(content)
                 if m_gtm:
                     network_log["gtm_id"] = m_gtm.group(0)
+
                 m_shop = re.search(r'cdn\.shopify\.com/s/files/1/(\d+)/', content)
                 m_theme = re.search(r'cdn\.shopify\.com/s/files/1/\d+/t/(\d+)/', content)
                 shop_id = m_shop.group(1) if m_shop else None
                 theme_id = m_theme.group(1) if m_theme else None
+
                 fbq_m = RE_FBQ_INIT.search(content)
                 if fbq_m and not network_log.get("detected_pixel_id"):
                     pid = fbq_m.group(1)
@@ -1914,6 +2027,7 @@ originalPermissionsQuery(parameters)
                         network_log["detected_pixel_id"] = pid
                         network_log["pixel_fired"] = True
                         logger.info(f"[GHOST] Found Pixel in Inline HTML: {pid}")
+
                 if not network_log.get("detected_pixel_id") and shop_id and theme_id:
                     logger.info(f"[GHOST] Scanning Public CDN for Shop {shop_id} / Theme {theme_id}...")
                     js_files = ["theme.js", "scripts.js", "global.js", "main.js", "vendor.js"]
@@ -1933,6 +2047,7 @@ originalPermissionsQuery(parameters)
                                         break
                         except Exception as e:
                             logger.debug(f"[GHOST] CDN Fetch Error {fname}: {e}")
+
                 if network_log.get("has_event_data"):
                     logger.info(f"[GHOST] Event coverage: "
                                 f"ATC={network_log.get('has_add_to_cart')}, "
@@ -1940,15 +2055,17 @@ originalPermissionsQuery(parameters)
                                 f"PUR={network_log.get('has_purchase_event')}, "
                                 f"dedup={network_log.get('has_shared_event_id')}, "
                                 f"raw_PII={network_log.get('has_unhashed_pii')}")
-                network_log["requests"] = requests_log
-                return network_log
+
+                return self._attach_requests(network_log, requests_log)
+
             except Exception as e:
                 logger.error(f"[GHOST] Critical Error: {e}")
                 network_log["blocked_status"] = "ERROR"
             finally:
                 context.close()
                 browser.close()
-        return network_log
+
+        return self._attach_requests(network_log, requests_log)
 
     # ------------------------------------------------------------------ #
     # FUNNEL AUDIT ENGINE
@@ -1957,10 +2074,12 @@ originalPermissionsQuery(parameters)
         if not captures:
             logger.info(f"[FUNNEL] Step '{step_label}': 0 fbq call(s)")
             return merged
+
         enriched = self._analyze_fbq_captures(captures)
         if enriched.get("detected_pixel_id") and not merged.get("detected_pixel_id"):
             merged["detected_pixel_id"] = enriched["detected_pixel_id"]
             merged["pixel_id_source"] = "fbq_init"
+
         # Never discard what the merchant actually called — this is the evidence.
         from collections import Counter as _Ctr
         _bucket = merged.setdefault("fbq_raw_calls", [])
@@ -1979,20 +2098,25 @@ originalPermissionsQuery(parameters)
             _sigs.add(_s)
             if len(_bucket) < 60:
                 _bucket.append(_c)
+
         merged["fbq_call_types"] = dict(_Ctr(
             str(c.get("call_type")) for c in _bucket if isinstance(c, dict)
         ))
         merged["fbq_unique_call_count"] = len(_sigs)
         logger.info(f"[FBQ_EVIDENCE] step={step_label} call_types={json.dumps(merged['fbq_call_types'])}")
+
         if enriched.get("synthetic_fbq_generated"):
             merged["synthetic_fbq_generated"] = True
+
         for k in ("has_event_data", "has_add_to_cart", "has_initiate_checkout",
                    "has_purchase_event", "has_shared_event_id", "has_unhashed_pii"):
             if enriched.get(k):
                 merged[k] = True
+
         merged["fbq_events_observed"] = list(dict.fromkeys(
             merged.get("fbq_events_observed", []) + enriched.get("fbq_events_observed", [])
         ))
+
         _seen_eid = {(x.get("event"), x.get("event_id"))
                      for x in merged.get("fbq_events_with_event_id", [])}
         for _x in enriched.get("fbq_events_with_event_id", []):
@@ -2000,6 +2124,7 @@ originalPermissionsQuery(parameters)
             if _k not in _seen_eid:
                 _seen_eid.add(_k)
                 merged.setdefault("fbq_events_with_event_id", []).append(_x)
+
         logger.info(f"[FUNNEL] Step '{step_label}': {len(captures)} fbq call(s), "
                     f"events={enriched.get('fbq_events_observed')}")
         return merged
@@ -2013,6 +2138,7 @@ originalPermissionsQuery(parameters)
         if any(marker in _path for marker in _product_path_markers):
             logger.info(f"[FUNNEL] Landing URL is already a product page: {base_url}")
             return base_url
+
         selectors = [
             "a[href*='/products/']",
             "a[href*='/product/']",
@@ -2053,7 +2179,7 @@ originalPermissionsQuery(parameters)
                     .map(m => parseFloat(m[1]));
                 const sub = body.match(/subtotal\\s*[£$€]\\s?(\\d+(?:\\.\\d{2})?)/i);
                 const thr = body.match(/below\\s*[£$€]\\s?(\\d+(?:\\.\\d{2})?)/i)
-                   || body.match(/(?:on|over|above|orders? (?:of|over))[ ]*[£$€][ ]?([0-9]+(?:[.][0-9]{2})?)/i)
+                    || body.match(/(?:on|over|above|orders? (?:of|over))[ ]*[£$€][ ]?([0-9]+(?:[.][0-9]{2})?)/i)
                     || body.match(/minimum (?:spend|order)[^£$€\\d]*[£$€]\\s?(\\d+(?:\\.\\d{2})?)/i);
                 const badge = document.querySelector(
                     "[data-cart-count], .cart-count, .js-cart-count, .basket-count, .minicart-quantity");
@@ -2079,6 +2205,7 @@ originalPermissionsQuery(parameters)
                 .map(a => a.getAttribute('href'))""") or []
         except Exception:
             hrefs = []
+
         host = urlparse(base_url).netloc.lower()
         markers = ("/product/", "/products/", "/item/", "/p/", "/pd/", "/dp/")
         out, seen = [], set()
@@ -2111,13 +2238,16 @@ originalPermissionsQuery(parameters)
         target = max(2, FUNNEL_TARGET_ITEMS)
         ceiling = max(target, FUNNEL_MAX_ITEMS)
         added = 0
+
         state = self._read_basket_state(page)
         merged_log["basket_state"].append({"phase": "before_first_add", **state})
         logger.info(f"[BASKET/{runner_name}] before_first_add: {json.dumps(state, default=str)[:600]}")
+
         if self._attempt_add_to_cart(page, seed_product_url):
             added += 1
             merged_log["items_added_verified"] = added
             time.sleep(rng.uniform(1.6, 3.2))
+
         candidates = self._discover_product_candidates(page, seed_product_url)
         if not candidates and landing_url and landing_url.rstrip("/") != seed_product_url.rstrip("/"):
             # PDP exposed no sibling links. Re-scan the LANDING surface, not the same PDP.
@@ -2128,11 +2258,13 @@ originalPermissionsQuery(parameters)
                 candidates = self._discover_product_candidates(page, landing_url)
             except Exception as e:
                 logger.debug(f"[BASKET/{runner_name}] landing re-scan failed: {e}")
+
         if not candidates:
             logger.warning(f"[BASKET/{runner_name}] multi-item unavailable: no sibling product links discoverable. "
                            f"Proceeding with {added} verified item(s).")
-        rng.shuffle(candidates)
-        logger.info(f"[BASKET/{runner_name}] {len(candidates)} candidate product(s) discovered")
+            rng.shuffle(candidates)
+            logger.info(f"[BASKET/{runner_name}] {len(candidates)} candidate product(s) discovered")
+
         tried = {seed_product_url.rstrip("/")}
         for curl in candidates:
             if added >= ceiling:
@@ -2160,6 +2292,7 @@ originalPermissionsQuery(parameters)
             except Exception as e:
                 logger.debug(f"[BASKET/{runner_name}] candidate failed {curl}: {e}")
             time.sleep(rng.uniform(1.5, 3.0))
+
         merged_log["basket_state"].append({"phase": "after_build", **self._read_basket_state(page)})
         logger.info(f"[BASKET/{runner_name}] verified_items={added} state={json.dumps(merged_log['basket_state'][-1], default=str)[:600]}")
         return added
@@ -2234,9 +2367,9 @@ originalPermissionsQuery(parameters)
             try:
                 return self._mw(page, """() => {
                     const sels = ['[data-cart-count]','.cart-count','.js-cart-count',
-                        '.basket-count','.minicart-quantity',
-                        '[data-testid*="cart-count"]','[data-testid*="basket-count"]',
-                        '[aria-label*="basket"]','[aria-label*="cart"]'];
+                                  '.basket-count','.minicart-quantity',
+                                  '[data-testid*="cart-count"]','[data-testid*="basket-count"]',
+                                  '[aria-label*="basket"]','[aria-label*="cart"]'];
                     for (const s of sels) {
                         const el = document.querySelector(s);
                         if (!el) continue;
@@ -2278,6 +2411,7 @@ originalPermissionsQuery(parameters)
                         return True
                 except Exception:
                     pass
+
             # (2) URL-based proof
             try:
                 url_after = page.url
@@ -2336,6 +2470,7 @@ originalPermissionsQuery(parameters)
         # already in the URL, is the correct flow and reliably fires the POST
         # to /basket-api/v1/basket/items (201/202, basket count becomes 1).
         logger.info(f"[FUNNEL] ATC pre-select skipped (SFCC adds URL SKU directly)")
+
         url_before = page.url
         count_before = _read_cart_count()
         logger.info(f"[FUNNEL] ATC start: url={url_before} count_before={count_before}")
@@ -2358,6 +2493,7 @@ originalPermissionsQuery(parameters)
             }""")
         except Exception:
             forms_info = []
+
         logger.info(f"[FUNNEL] Tier A: {len(forms_info or [])} ATC form(s) found")
         for form_info in (forms_info or []):
             idx = form_info["idx"]
@@ -2375,16 +2511,17 @@ originalPermissionsQuery(parameters)
             except Exception as e:
                 logger.info(f"[FUNNEL] Tier A form-action:{action[:60]} — button lookup failed: {e}")
                 continue
+
             try:
                 with page.expect_response(
                     lambda r: r.request.method in ("POST", "PUT")
-                    and any(k in r.url.lower() for k in ("add", "cart", "basket", "item"))
-                    and "challenges" not in r.url.lower(),
+                              and any(k in r.url.lower() for k in ("add", "cart", "basket", "item"))
+                              and "challenges" not in r.url.lower(),
                     timeout=10000,
                 ) as resp_info:
                     _dispatch_click(btn)
-                    if _verify_success(f"form-action:{action[:60]}", resp=resp_info.value):
-                        return True
+                if _verify_success(f"form-action:{action[:60]}", resp=resp_info.value):
+                    return True
             except Exception:
                 time.sleep(2)
                 if _verify_success(f"form-action:{action[:60]}"):
@@ -2411,16 +2548,17 @@ originalPermissionsQuery(parameters)
                 logger.info(f"[FUNNEL] Tier B: matched {sel}")
             except Exception:
                 continue
+
             try:
                 with page.expect_response(
                     lambda r: r.request.method in ("POST", "PUT")
-                    and any(k in r.url.lower() for k in ("add", "cart", "basket", "item"))
-                    and "challenges" not in r.url.lower(),
+                              and any(k in r.url.lower() for k in ("add", "cart", "basket", "item"))
+                              and "challenges" not in r.url.lower(),
                     timeout=8000,
                 ) as resp_info:
                     _dispatch_click(btn)
-                    if _verify_success(sel, resp=resp_info.value):
-                        return True
+                if _verify_success(sel, resp=resp_info.value):
+                    return True
             except Exception:
                 time.sleep(2)
                 if _verify_success(sel):
@@ -2447,6 +2585,7 @@ originalPermissionsQuery(parameters)
             }""")
         except Exception:
             text_candidates = 0
+
         logger.info(f"[FUNNEL] Tier C: {text_candidates} text-matched button(s)")
         if text_candidates and text_candidates > 0:
             try:
@@ -2461,16 +2600,17 @@ originalPermissionsQuery(parameters)
                         logger.info(f"[FUNNEL] Tier C click target: {json.dumps(meta)}")
                     except Exception:
                         pass
+
                     try:
                         with page.expect_response(
                             lambda r: r.request.method in ("POST", "PUT")
-                            and any(k in r.url.lower() for k in ("add", "cart", "basket", "item"))
-                            and "challenges" not in r.url.lower(),
+                                      and any(k in r.url.lower() for k in ("add", "cart", "basket", "item"))
+                                      and "challenges" not in r.url.lower(),
                             timeout=8000,
                         ) as resp_info:
                             _dispatch_click(btn)
-                            if _verify_success("text-based", resp=resp_info.value):
-                                return True
+                        if _verify_success("text-based", resp=resp_info.value):
+                            return True
                     except Exception:
                         time.sleep(2)
                         if _verify_success("text-based"):
@@ -2503,6 +2643,7 @@ originalPermissionsQuery(parameters)
             }""")
         except Exception:
             attr_candidates = 0
+
         logger.info(f"[FUNNEL] Tier D: {attr_candidates} attribute-matched button(s)")
         if attr_candidates and attr_candidates > 0:
             try:
@@ -2511,13 +2652,13 @@ originalPermissionsQuery(parameters)
                     try:
                         with page.expect_response(
                             lambda r: r.request.method in ("POST", "PUT")
-                            and any(k in r.url.lower() for k in ("add", "cart", "basket", "item"))
-                            and "challenges" not in r.url.lower(),
+                                      and any(k in r.url.lower() for k in ("add", "cart", "basket", "item"))
+                                      and "challenges" not in r.url.lower(),
                             timeout=8000,
                         ) as resp_info:
                             _dispatch_click(btn)
-                            if _verify_success("attr-based", resp=resp_info.value):
-                                return True
+                        if _verify_success("attr-based", resp=resp_info.value):
+                            return True
                     except Exception:
                         time.sleep(2)
                         if _verify_success("attr-based"):
@@ -2572,6 +2713,7 @@ originalPermissionsQuery(parameters)
         except Exception as e:
             logger.debug(f"[VARIANT] option-shape scan failed: {e}")
             sel_idx = None
+
         if sel_idx:
             try:
                 sels = page.locator("select").all()
@@ -2592,6 +2734,7 @@ originalPermissionsQuery(parameters)
                         return True
             except Exception as e:
                 logger.debug(f"[VARIANT] option-shape selection failed: {e}")
+
         # -- 1b. Existing named/id-driven <select> path (Shopify, Woo, Magento) --
         try:
             selects = page.locator(
@@ -2616,6 +2759,7 @@ originalPermissionsQuery(parameters)
                     continue
         except Exception:
             pass
+
         # -- 1c. Swatch / chip / data-attribute selectors (unchanged) --
         chip_selectors = [
             "[data-attr-value]",
@@ -2653,6 +2797,7 @@ originalPermissionsQuery(parameters)
                         continue
             except Exception:
                 continue
+
         return False
 
     def _reselect_current_sku_if_needed(self, page) -> bool:
@@ -2675,6 +2820,7 @@ originalPermissionsQuery(parameters)
             sku = m.group(1)
         except Exception:
             return False
+
         try:
             sel_info = self._mw(page, """(sku) => {
                 const sels = Array.from(document.querySelectorAll('select'));
@@ -2691,12 +2837,15 @@ originalPermissionsQuery(parameters)
         except Exception as e:
             logger.debug(f"[VARIANT] reselect scan failed: {e}")
             sel_info = None
+
         if not sel_info:
             return False
+
         # If the <select> already has the SKU selected, nothing to do.
         if sel_info.get("current") == sku:
             logger.info(f"[VARIANT] ATC pre-check: size already = {sku}")
             return True
+
         try:
             sels = page.locator("select").all()
             target = sels[sel_info["idx"]]
@@ -2755,7 +2904,6 @@ originalPermissionsQuery(parameters)
     # ------------------------------------------------------------------ #
     # PER-STEP META DELTA (proves WHICH action surfaced Meta, if any)
     # ------------------------------------------------------------------ #
-
     def _dump_tracking_diagnostics(self, page, all_requests: list) -> dict:
         """
         Answers 'why is the pixel dormant?' with measurement, not assumption.
@@ -2778,6 +2926,7 @@ originalPermissionsQuery(parameters)
                         diag["gtm_containers"].append(g)
         except Exception as e:
             diag["request_scan_error"] = str(e)
+
         try:
             state = self._mw(page, """() => {
                 const ck = document.cookie.split(';').map(s => s.trim().split('=')[0]);
@@ -2815,7 +2964,7 @@ originalPermissionsQuery(parameters)
                             version: fbq.version || null,
                             queue_len: (fbq.queue || []).length,
                             pixels: (fbq.instance && fbq.instance.pixelsByID)
-                                    ? Object.keys(fbq.instance.pixelsByID) : [],
+                                ? Object.keys(fbq.instance.pixelsByID) : [],
                             captured_len: (window.__fbq_captured || []).length,
                         };
                     } else { out.fbq_state = {present: false}; }
@@ -2826,13 +2975,14 @@ originalPermissionsQuery(parameters)
             diag["fbq_state"] = state.get("fbq_state", {})
         except Exception as e:
             diag["page_state_error"] = str(e)
+
         logger.info(f"[TRACKING_DIAG] {json.dumps(diag, default=str)[:3000]}")
         return diag
-
 
     def _record_meta_delta(self, merged_log: dict, all_requests: list, page, step: str) -> dict:
         def _n(pred):
             return sum(1 for r in all_requests if isinstance(r, dict) and pred(str(r.get("url", ""))))
+
         cur = {
             "fbevents_js": _n(lambda u: "connect.facebook.net" in u and "fbevents.js" in u),
             "config_bundle": _n(lambda u: "connect.facebook.net/signals/config/" in u),
@@ -2873,7 +3023,7 @@ originalPermissionsQuery(parameters)
                     const t = norm(el.innerText || el.textContent || el.value);
                     if (!t || t.length > 80 || !vis(el)) return;
                     buttons.push({idx: i, text: t.slice(0,60), disabled: !!el.disabled,
-                        cls: (el.className||'').toString().slice(0,60)});
+                                  cls: (el.className||'').toString().slice(0,60)});
                 });
                 const radios = [];
                 document.querySelectorAll("input[type='radio']").forEach((el, i) => {
@@ -2912,6 +3062,7 @@ originalPermissionsQuery(parameters)
         snap = self._snapshot_gate(page)
         merged_log["fulfilment_steps"].append({"action": "gate_snapshot", **snap})
         logger.info(f"[FULFIL/{runner_name}] gate snapshot: {json.dumps(snap, default=str)[:2500]}")
+
         if not snap.get("markers", {}).get("asks_postcode"):
             logger.info(f"[FULFIL/{runner_name}] Page does not ask for a postcode. Skipping.")
             return False
@@ -2924,7 +3075,6 @@ originalPermissionsQuery(parameters)
             "input[aria-label*='postcode' i]", "input[autocomplete='postal-code']",
         ]
         pc = random.Random(2399).choice(["SW1A 1AA", "M1 1AE", "B1 1BB", "LS1 1UR", "EH1 1YZ"])
-
         target = None
         for sel in selectors:
             try:
@@ -2988,7 +3138,7 @@ originalPermissionsQuery(parameters)
                             .filter(b => !b.disabled && (b.offsetWidth || b.offsetHeight));
                         if (btns.length && btns.length <= 6) {
                             const b = btns.find(x => /^(search|find|look ?up|check|submit)$/i.test((x.innerText||x.value||'').trim()))
-                                   || btns.find(x => /search|find|look ?up/i.test((x.innerText||x.value||'')));
+                                || btns.find(x => /search|find|look ?up/i.test((x.innerText||x.value||'')));
                             if (b) { b.click(); return (b.innerText||b.value||'button').trim().slice(0,40); }
                         }
                     }
@@ -2998,6 +3148,7 @@ originalPermissionsQuery(parameters)
             }""")
         except Exception as e:
             logger.debug(f"[FULFIL/{runner_name}] scoped submit failed: {e}")
+
         if not submitted:
             try:
                 target.press("Enter")
@@ -3042,6 +3193,7 @@ originalPermissionsQuery(parameters)
         )
         _pc_accepted = bool(_pc_echo and _resolved)
         ok = bool(submitted) and not _err_now and (_pc_persisted or _pc_accepted)
+
         merged_log["fulfilment_steps"].append({
             "action": "postcode_submitted", "value_used": pc, "submitted": submitted,
             "value_persisted": _pc_persisted, "merchant_accepted": _pc_accepted,
@@ -3054,14 +3206,17 @@ originalPermissionsQuery(parameters)
         radios = [r for r in (snap.get("radios") or []) if r.get("visible") and not r.get("disabled")]
         merged_log["fulfilment_steps"].append({"action": "delivery_candidates", "radios": radios})
         logger.info(f"[FULFIL/{runner_name}] {len(radios)} selectable delivery radio(s): {json.dumps(radios)[:1200]}")
+
         if not radios:
             return False
+
         pick = next(
             (r for r in radios if re.search(
                 r"deliver|standard|home|courier",
                 f"{r.get('label','')} {r.get('context','')}", re.I)),
             radios[0],
         )
+
         try:
             # Index-based: immune to truncated values and CSS-special characters.
             loc = page.locator("input[type='radio']").nth(pick["idx"])
@@ -3070,6 +3225,7 @@ originalPermissionsQuery(parameters)
             except Exception:
                 loc.check(timeout=4000)
             time.sleep(2.5)
+
             after = self._snapshot_gate(page)
             verified = any(
                 r.get("idx") == pick["idx"] and r.get("checked")
@@ -3096,6 +3252,7 @@ originalPermissionsQuery(parameters)
         prefs = ("continue to payment", "proceed to payment", "continue to billing",
                  "continue to delivery", "continue with delivery", "continue to shipping",
                  "deliver here", "use this address", "continue", "next", "proceed")
+
         snap = self._snapshot_gate(page)
         ranked = []
         for b in (snap.get("buttons") or []):
@@ -3108,6 +3265,7 @@ originalPermissionsQuery(parameters)
                 if tl == p or tl.startswith(p):
                     ranked.append((rank, b))
                     break
+
         ranked.sort(key=lambda x: x[0])
         merged_log["fulfilment_steps"].append({
             "action": "continue_candidates",
@@ -3125,15 +3283,17 @@ originalPermissionsQuery(parameters)
                         loc.evaluate("(el) => el.click()")
                 except Exception:
                     loc.evaluate("(el) => el.click()")
-                    time.sleep(4)
+                time.sleep(4)
             except Exception as e:
                 logger.debug(f"[FULFIL/{runner_name}] continue click failed idx={b['idx']}: {e}")
                 continue
+
             after = self._snapshot_gate(page)
             new_url = after.get("url") or ""
             moved = new_url != before
             in_flow = any(m in new_url.lower() for m in flow)
             pay = bool(after.get("markers", {}).get("has_pay_now")) or "payment" in new_url.lower()
+
             merged_log["fulfilment_steps"].append({
                 "action": "continue_clicked", "control": b["text"], "idx": b["idx"],
                 "url_before": before, "navigated": moved,
@@ -3141,6 +3301,7 @@ originalPermissionsQuery(parameters)
             })
             logger.info(f"[FULFIL/{runner_name}] '{b['text']}' -> {new_url} "
                         f"moved={moved} in_flow={in_flow} payment={pay}")
+
             if moved and not in_flow:
                 merged_log.setdefault("observed_exits", []).append(
                     {"from": before, "to": new_url, "ts": time.time()})
@@ -3151,25 +3312,29 @@ originalPermissionsQuery(parameters)
                 except Exception:
                     pass
                 return False
+
             if pay or (moved and in_flow):
                 return True
-        return False
 
+        return False
 
     def _walk_fulfilment_gate(self, page, merged_log: dict, all_requests: list, runner_name: str) -> dict:
         """
         Evidence-driven gate. Supports BOTH observed orderings:
-          (a) postcode asked upfront
-          (b) delivery method first, postcode rendered conditionally afterwards
+        (a) postcode asked upfront
+        (b) delivery method first, postcode rendered conditionally afterwards
         Every sub-action records a Meta delta. Nothing is assumed about the platform.
         """
         out = {"attempted": False, "postcode": False, "delivery": False, "payment_reached": False}
         snap = self._snapshot_gate(page)
         m = snap.get("markers", {})
+
         if not (m.get("asks_postcode") or m.get("choose_delivery")):
             logger.info(f"[FULFIL/{runner_name}] No fulfilment gate evidenced on {page.url}. Not acting.")
             return out
+
         out["attempted"] = True
+
         # CMP on this class of stack renders at checkout, not at landing.
         merged_log["consent_at_gate"] = self._handle_consent(page, merged_log, runner_name)
         self._record_meta_delta(merged_log, all_requests, page, "after_consent")
@@ -3223,11 +3388,11 @@ originalPermissionsQuery(parameters)
                     logger.info(f"[FULFIL/{runner_name}] new forward control appeared after postcode")
                     break
                 time.sleep(1.0)
+
             out["payment_reached"] = self._continue_to_payment(page, merged_log, runner_name)
             self._record_meta_delta(merged_log, all_requests, page, "after_continue_retry")
             caps = self._wait_for_fbq_and_capture(page, all_requests, timeout=20)
             self._merge_funnel_captures(merged_log, caps, "payment_gate_retry")
-
 
         # Phase 2 — payment execution: classify blocker, capture boundary, try guest,
         # re-attempt forward, then record the payment stage. Never pays.
@@ -3236,12 +3401,13 @@ originalPermissionsQuery(parameters)
             if _bl.get("kind") in ("auth_wall", "auth_wall_with_guest", "captcha"):
                 self._capture_boundary_evidence(page, merged_log, all_requests,
                                                 runner_name, f"boundary_{_bl['kind']}")
-            if _bl.get("guest_available"):
-                if self._attempt_guest_checkout(page, merged_log, runner_name, _bl):
-                    out["guest_checkout"] = True
-                    out["payment_reached"] = self._continue_to_payment(page, merged_log, runner_name)
-                    self._record_meta_delta(merged_log, all_requests, page, "after_guest_continue")
-            out["blocker"] = _bl.get("kind")
+                if _bl.get("guest_available"):
+                    if self._attempt_guest_checkout(page, merged_log, runner_name, _bl):
+                        out["guest_checkout"] = True
+                        out["payment_reached"] = self._continue_to_payment(page, merged_log, runner_name)
+                        self._record_meta_delta(merged_log, all_requests, page, "after_guest_continue")
+                out["blocker"] = _bl.get("kind")
+
             if _bl.get("kind") in ("auth_wall", "auth_wall_with_guest"):
                 merged_log["guest_recon"] = self._recon_auth_exit(
                     page, merged_log, all_requests, runner_name)
@@ -3249,10 +3415,12 @@ originalPermissionsQuery(parameters)
                     out["guest_checkout"] = True
                     out["payment_reached"] = self._continue_to_payment(page, merged_log, runner_name)
                     self._record_meta_delta(merged_log, all_requests, page, "after_guest_continue")
-        _pay = self._capture_payment_stage(page, merged_log, all_requests, runner_name)
-        out["payment_stage_reached"] = bool(_pay.get("reached"))
-        if _pay.get("reached"):
-            out["payment_reached"] = True
+
+            _pay = self._capture_payment_stage(page, merged_log, all_requests, runner_name)
+            out["payment_stage_reached"] = bool(_pay.get("reached"))
+            if _pay.get("reached"):
+                out["payment_reached"] = True
+
         # [RW-6] produce intent from page so RW-4 consumer activates
         if not merged_log.get("intent") and not merged_log.get("classified_intent"):
             try:
@@ -3262,9 +3430,8 @@ originalPermissionsQuery(parameters)
                     merged_log["intent"] = _ir.get("primary") or ""
             except Exception:
                 pass
+
         merged_log["per_pixel"] = self._attribute_events_per_pixel(merged_log)
-
-
         final = self._snapshot_gate(page)
         merged_log["checkout_snapshot"] = final
         _bs = self._read_basket_state(page)
@@ -3272,7 +3439,6 @@ originalPermissionsQuery(parameters)
         logger.info(f"[BASKET/{runner_name}] fulfilment_final: {json.dumps(_bs, default=str)[:600]}")
         logger.info(f"[FULFIL/{runner_name}] RESULT {json.dumps(out)} url={final.get('url')} markers={json.dumps(final.get('markers',{}))}")
         return out
-
 
     def _attempt_checkout_click(self, page) -> bool:
         """
@@ -3308,6 +3474,7 @@ originalPermissionsQuery(parameters)
                             time.sleep(random.uniform(0.15, 0.45))
                     except Exception:
                         pass
+
                     # Humanization 2: Curved mouse to the button
                     try:
                         box = btn.bounding_box()
@@ -3328,6 +3495,7 @@ originalPermissionsQuery(parameters)
                                 time.sleep(random.uniform(0.015, 0.05))
                     except Exception:
                         pass
+
                     # Humanization 3: Brief hesitation, then click with verification
                     time.sleep(random.uniform(0.25, 0.9))
                     url_before = page.url
@@ -3335,74 +3503,74 @@ originalPermissionsQuery(parameters)
                     try:
                         with page.expect_navigation(timeout=15000):
                             _dispatch_click(btn)
-                            clicked = True
-                            url_after = page.url
-                            # Accept any URL that is a checkout-flow step. SFCC's flow
-                            # is /basket → /basket/fulfilment → /basket/payment → /checkout.
-                            # /basket/fulfilment IS part of the checkout flow even though
-                            # the literal token "checkout" is not in the URL. Treat the
-                            # whole set as a successful checkout navigation.
-                            checkout_url_markers = (
-                                "checkout", "/basket/fulfilment", "/basket/payment",
-                                "/basket/delivery", "/basket/summary",
-                                "/on/demandware.store",
-                            )
-                            if url_after != url_before and any(
-                                m in url_after.lower() for m in checkout_url_markers
-                            ):
-                                logger.info(f"[FUNNEL] Checkout click via {sel} — navigated to {url_after}")
-                                # Page snapshot so the audit knows WHAT we reached, not just
-                                # its URL. This turns 'pixel missing' from silence into a
-                                # recorded fact we can reason about. Nothing here is
-                                # assumed about the site — it just captures what is on
-                                # the page at this moment.
-                                try:
-                                    snapshot = self._mw(page, """() => {
-                                        const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
-                                        const buttons = [];
-                                        document.querySelectorAll('button, a[role="button"], [role="button"]').forEach((el) => {
-                                            const t = norm(el.innerText || el.textContent);
-                                            if (!t || t.length > 80) return;
-                                            if (!(el.offsetWidth || el.offsetHeight)) return;
-                                            buttons.push({
-                                                text: t.slice(0, 60),
-                                                disabled: !!el.disabled,
-                                                cls: (el.className || '').toString().slice(0, 60)
-                                            });
+                        clicked = True
+                        url_after = page.url
+                        # Accept any URL that is a checkout-flow step. SFCC's flow
+                        # is /basket → /basket/fulfilment → /basket/payment → /checkout.
+                        # /basket/fulfilment IS part of the checkout flow even though
+                        # the literal token "checkout" is not in the URL. Treat the
+                        # whole set as a successful checkout navigation.
+                        checkout_url_markers = (
+                            "checkout", "/basket/fulfilment", "/basket/payment",
+                            "/basket/delivery", "/basket/summary",
+                            "/on/demandware.store",
+                        )
+                        if url_after != url_before and any(
+                            m in url_after.lower() for m in checkout_url_markers
+                        ):
+                            logger.info(f"[FUNNEL] Checkout click via {sel} — navigated to {url_after}")
+                            # Page snapshot so the audit knows WHAT we reached, not just
+                            # its URL. This turns 'pixel missing' from silence into a
+                            # recorded fact we can reason about. Nothing here is
+                            # assumed about the site — it just captures what is on
+                            # the page at this moment.
+                            try:
+                                snapshot = self._mw(page, """() => {
+                                    const norm = (s) => (s || '').replace(/\\s+/g, ' ').trim();
+                                    const buttons = [];
+                                    document.querySelectorAll('button, a[role="button"], [role="button"]').forEach((el) => {
+                                        const t = norm(el.innerText || el.textContent);
+                                        if (!t || t.length > 80) return;
+                                        if (!(el.offsetWidth || el.offsetHeight)) return;
+                                        buttons.push({
+                                            text: t.slice(0, 60),
+                                            disabled: !!el.disabled,
+                                            cls: (el.className || '').toString().slice(0, 60)
                                         });
-                                        const body = norm(document.body.innerText || '');
-                                        const lowered = body.toLowerCase();
-                                        const markers = {
-                                            has_checkout: lowered.includes('checkout'),
-                                            has_pay_now: lowered.includes('pay now'),
-                                            has_continue_payment: lowered.includes('continue to payment') || lowered.includes('proceed to payment'),
-                                            has_minimum_spend: /minimum (spend|order)|add \\d|spend \\d|below (the )?minimum|minimum basket/i.test(lowered),
-                                            has_out_of_stock: lowered.includes('out of stock'),
-                                            has_delivery_unavailable: lowered.includes('delivery unavailable'),
-                                            has_delivery_options: /choose delivery|delivery option|select (a )?delivery|delivery from|standard delivery|express delivery|click (&|and) collect/i.test(body),
-                                            asks_postcode: /enter (your )?post ?code|post ?code for delivery/i.test(body),
-                                            below_declared_threshold: /below\\s*[£$€]\\s?\\d/i.test(body),
-                                            has_basket_empty: lowered.includes('your basket is empty') || lowered.includes('basket is empty'),
-                                            has_login_required: lowered.includes('sign in') || lowered.includes('log in'),
-                                        };
-                                        const basket_count_el = document.querySelector('[data-cart-count], .cart-count, .basket-count');
-                                        const basket_count = basket_count_el ? norm(basket_count_el.textContent) : null;
-                                        return {
-                                            url: location.href,
-                                            title: document.title,
-                                            visible_button_texts: buttons.slice(0, 25),
-                                            markers: markers,
-                                            basket_count_visible: basket_count,
-                                            body_snippet: body.slice(0, 400),
-                                        };
-                                    }""")
-                                    logger.info(f"[FUNNEL] Checkout page snapshot: {json.dumps(snapshot, default=str)[:4000]}")
-                                    self._last_checkout_snapshot = snapshot
-                                except Exception as e:
-                                    logger.debug(f"[FUNNEL] Checkout page snapshot failed: {e}")
-                                return True
-                            # Navigation happened but not to checkout; not success
-                            logger.info(f"[FUNNEL] Checkout click via {sel} — navigated to {url_after} (not checkout)")
+                                    });
+                                    const body = norm(document.body.innerText || '');
+                                    const lowered = body.toLowerCase();
+                                    const markers = {
+                                        has_checkout: lowered.includes('checkout'),
+                                        has_pay_now: lowered.includes('pay now'),
+                                        has_continue_payment: lowered.includes('continue to payment') || lowered.includes('proceed to payment'),
+                                        has_minimum_spend: /minimum (spend|order)|add \\d|spend \\d|below (the )?minimum|minimum basket/i.test(lowered),
+                                        has_out_of_stock: lowered.includes('out of stock'),
+                                        has_delivery_unavailable: lowered.includes('delivery unavailable'),
+                                        has_delivery_options: /choose delivery|delivery option|select (a )?delivery|delivery from|standard delivery|express delivery|click (&|and) collect/i.test(body),
+                                        asks_postcode: /enter (your )?post ?code|post ?code for delivery/i.test(body),
+                                        below_declared_threshold: /below\\s*[£$€]\\s?\\d/i.test(body),
+                                        has_basket_empty: lowered.includes('your basket is empty') || lowered.includes('basket is empty'),
+                                        has_login_required: lowered.includes('sign in') || lowered.includes('log in'),
+                                    };
+                                    const basket_count_el = document.querySelector('[data-cart-count], .cart-count, .basket-count');
+                                    const basket_count = basket_count_el ? norm(basket_count_el.textContent) : null;
+                                    return {
+                                        url: location.href,
+                                        title: document.title,
+                                        visible_button_texts: buttons.slice(0, 25),
+                                        markers: markers,
+                                        basket_count_visible: basket_count,
+                                        body_snippet: body.slice(0, 400),
+                                    };
+                                }""")
+                                logger.info(f"[FUNNEL] Checkout page snapshot: {json.dumps(snapshot, default=str)[:4000]}")
+                                self._last_checkout_snapshot = snapshot
+                            except Exception as e:
+                                logger.debug(f"[FUNNEL] Checkout page snapshot failed: {e}")
+                            return True
+                        # Navigation happened but not to checkout; not success
+                        logger.info(f"[FUNNEL] Checkout click via {sel} — navigated to {url_after} (not checkout)")
                     except Exception:
                         # Try response-based verification instead
                         try:
@@ -3411,15 +3579,15 @@ originalPermissionsQuery(parameters)
                                 timeout=8000,
                             ) as resp_info:
                                 _dispatch_click(btn)
-                                clicked = True
-                                resp = resp_info.value
-                                if 200 <= resp.status < 400:
-                                    logger.info(f"[FUNNEL] Checkout click via {sel} — XHR response {resp.status} on {resp.url}")
-                                    return True
+                            clicked = True
+                            resp = resp_info.value
+                            if 200 <= resp.status < 400:
+                                logger.info(f"[FUNNEL] Checkout click via {sel} — XHR response {resp.status} on {resp.url}")
+                                return True
                         except Exception:
                             if clicked:
                                 pass
-                    # No verified checkout for this selector; try the next one
+                # No verified checkout for this selector; try the next one
             except Exception:
                 continue
 
@@ -3447,6 +3615,7 @@ originalPermissionsQuery(parameters)
                     return True
         except Exception:
             pass
+
         logger.info("[FUNNEL] Checkout: no selector verified a checkout navigation or XHR")
         return False
 
@@ -3469,6 +3638,7 @@ originalPermissionsQuery(parameters)
             "meta_observations_by_step": [], "items_added_verified": 0,
             "checkout_snapshot": None, "step_budget_exhausted": False,
         }
+
         page, all_requests = page_factory()
 
         def attach_listener():
@@ -3523,10 +3693,12 @@ originalPermissionsQuery(parameters)
                         merged_log["capi_events"].append(entry)
                         if not merged_log.get("detected_pixel_id"):
                             merged_log["detected_pixel_id"] = pid
+
             page.on("response", on_response)
 
         attach_listener()
         self._apply_operator_session(page, merged_log, runner_name)
+
         # Blocked != absent. Capture attempts and failures, not just responses.
         def _on_req(req):
             try:
@@ -3548,6 +3720,7 @@ originalPermissionsQuery(parameters)
             page.on("requestfailed", _on_reqfailed)
         except Exception as e:
             logger.debug(f"[FUNNEL/{runner_name}] request listeners not attached: {e}")
+
         if callable(on_response_factory):
             try:
                 extra = on_response_factory(page, merged_log, all_requests)
@@ -3555,6 +3728,7 @@ originalPermissionsQuery(parameters)
                     page.on("response", extra)
             except Exception as e:
                 logger.debug(f"[FUNNEL/{runner_name}] on_response_factory not attached: {e}")
+
         merged_log["session_fingerprint"] = hashlib.sha256(
             f"{landing_url}|{runner_name}|2399".encode()
         ).hexdigest()[:16]
@@ -3569,6 +3743,7 @@ originalPermissionsQuery(parameters)
             merged_log["blocked_status"] = "LANDING_FAILED"
             merged_log["requests"] = all_requests
             return merged_log
+
         merged_log["funnel_steps"].append({"step": 1, "url": landing_url, "status": "landed"})
 
         # Dismiss any consent / cookie overlay before interacting with ATC or
@@ -3581,9 +3756,10 @@ originalPermissionsQuery(parameters)
             self._dismiss_popups(page)
         except Exception as e:
             logger.debug(f"[FUNNEL/{runner_name}] _dismiss_popups failed: {e}")
-        merged_log["consent_result"] = self._handle_consent(page, merged_log, runner_name)
-        content = page.content()
 
+        merged_log["consent_result"] = self._handle_consent(page, merged_log, runner_name)
+
+        content = page.content()
         if "challenges.cloudflare.com" in content or "<title>Just a moment..." in content:
             merged_log["blocked_status"] = "CF_CHALLENGE_DETECTED"
             logger.warning(f"[FUNNEL/{runner_name}] Blocked at landing.")
@@ -3604,6 +3780,7 @@ originalPermissionsQuery(parameters)
         captures = self._wait_for_fbq_and_capture(page, all_requests, timeout=10)
         merged_log = self._merge_funnel_captures(merged_log, captures, "landing")
         self._record_meta_delta(merged_log, all_requests, page, "landing")
+
         m_gtm = RE_GTM_ID.search(content)
         if m_gtm:
             merged_log["gtm_id"] = m_gtm.group(0)
@@ -3618,8 +3795,8 @@ originalPermissionsQuery(parameters)
             # /catalogsearch/result/, Hybris/commercetools use /search.
             # Try each convention; the first that yields a product link wins.
             for fallback in ("/collections/all", "/shop", "/products",
-                               "/browse/", "/category/", "/catalogsearch/result/?q=dress",
-                               "/search?q=dress", "/on/demandware.store/Sites-Site/default/Search-ShowKeywords?keywords=dress"):
+                             "/browse/", "/category/", "/catalogsearch/result/?q=dress",
+                             "/search?q=dress", "/on/demandware.store/Sites-Site/default/Search-ShowKeywords?keywords=dress"):
                 try:
                     fb_url = urljoin(landing_url, fallback)
                     page.goto(fb_url, wait_until="domcontentloaded", timeout=30000)
@@ -3641,6 +3818,7 @@ originalPermissionsQuery(parameters)
                         break
                 except Exception as e:
                     logger.debug(f"[FUNNEL/{runner_name}] Fallback {fallback} failed: {e}")
+
         if not product_url:
             logger.warning(f"[FUNNEL/{runner_name}] No product found. Ending at landing.")
             merged_log["requests"] = all_requests
@@ -3651,11 +3829,13 @@ originalPermissionsQuery(parameters)
             logger.info(f"[FUNNEL/{runner_name}] Step 2: Product {product_url}")
         else:
             logger.info(f"[FUNNEL/{runner_name}] Step 2: Already on product page, continuing")
+
         try:
             if product_url.rstrip("/") != landing_url.rstrip("/"):
                 page.goto(product_url, wait_until="domcontentloaded", timeout=45000)
                 time.sleep(3)
             merged_log["funnel_steps"].append({"step": 2, "url": product_url, "status": "landed"})
+
             # Network config bundle extraction FIRST
             if not merged_log.get("detected_pixel_id"):
                 net_pid = self._extract_pixel_id_from_network(all_requests)
@@ -3665,11 +3845,13 @@ originalPermissionsQuery(parameters)
                     merged_log["pixel_id_source"] = "network_config_bundle"
                     merged_log["engine_used"] = f"funnel_{runner_name}_network"
                     logger.info(f"[FUNNEL/{runner_name}] Pixel from network config (product): {net_pid}")
+
             captures = self._wait_for_fbq_and_capture(page, all_requests, timeout=15)
             merged_log = self._merge_funnel_captures(merged_log, captures, "product")
             self._record_meta_delta(merged_log, all_requests, page, "product")
         except Exception as e:
             logger.warning(f"[FUNNEL/{runner_name}] Product load failed: {e}")
+
         product_content = page.content()
         m_shop = re.search(r'cdn\.shopify\.com/s/files/1/(\d+)/', product_content)
         m_theme = re.search(r'cdn\.shopify\.com/s/files/1/\d+/t/(\d+)/', product_content)
@@ -3692,6 +3874,7 @@ originalPermissionsQuery(parameters)
         atc_ok = items_added > 0
         logger.info(f"[FUNNEL/{runner_name}] Step 3: verified_items={items_added}")
         time.sleep(3)
+
         merged_log["funnel_steps"].append({
             "step": 3,
             "url": page.url,
@@ -3714,7 +3897,6 @@ originalPermissionsQuery(parameters)
                             _st["items_added_verified"] = merged_log["items_added_verified"]
                             _st["success"] = True
                             _st["status"] = "basket_built_after_recovery"
-                
 
         if not atc_ok:
             evidence = self._dump_atc_evidence(page)
@@ -3733,6 +3915,7 @@ originalPermissionsQuery(parameters)
                 merged_log["pixel_id_source"] = "network_config_bundle"
                 merged_log["engine_used"] = f"funnel_{runner_name}_network"
                 logger.info(f"[FUNNEL/{runner_name}] Pixel from network config (atc): {net_pid}")
+
         captures = self._wait_for_fbq_and_capture(page, all_requests, timeout=15)
         merged_log = self._merge_funnel_captures(merged_log, captures, "add_to_cart")
 
@@ -3765,19 +3948,20 @@ originalPermissionsQuery(parameters)
                     "checkout", "quantity",
                 ))
                 if url_ok or body_ok:
-                        cart_navigable = True
-                        _bs = self._read_basket_state(page)
-                        merged_log["basket_state"].append({"phase": "cart_page", **_bs})
-                        logger.info(f"[BASKET/{runner_name}] cart_page: {json.dumps(_bs, default=str)[:600]}")
-                        merged_log["funnel_steps"].append({
-                            "step": 4, "url": page.url, "status": "landed",
-                            "url_ok": url_ok, "body_ok": body_ok, "basket": _bs,
-                        })
+                    cart_navigable = True
+                    _bs = self._read_basket_state(page)
+                    merged_log["basket_state"].append({"phase": "cart_page", **_bs})
+                    logger.info(f"[BASKET/{runner_name}] cart_page: {json.dumps(_bs, default=str)[:600]}")
+                    merged_log["funnel_steps"].append({
+                        "step": 4, "url": page.url, "status": "landed",
+                        "url_ok": url_ok, "body_ok": body_ok, "basket": _bs,
+                    })
                 else:
                     merged_log["funnel_steps"].append({
                         "step": 4, "url": page.url, "status": "cart_navigation_bounced",
                         "url_ok": url_ok, "body_ok": body_ok,
                     })
+
                 if not merged_log.get("detected_pixel_id"):
                     net_pid = self._extract_pixel_id_from_network(all_requests)
                     if net_pid:
@@ -3786,6 +3970,7 @@ originalPermissionsQuery(parameters)
                         merged_log["pixel_id_source"] = "network_config_bundle"
                         merged_log["engine_used"] = f"funnel_{runner_name}_network"
                         logger.info(f"[FUNNEL/{runner_name}] Pixel from network config (cart): {net_pid}")
+
                 captures = self._wait_for_fbq_and_capture(page, all_requests, timeout=15)
                 merged_log = self._merge_funnel_captures(merged_log, captures, "cart")
                 self._record_meta_delta(merged_log, all_requests, page, "cart")
@@ -3804,6 +3989,7 @@ originalPermissionsQuery(parameters)
             merged_log["funnel_steps"].append({
                 "step": 5, "url": page.url, "status": "checkout_clicked", "success": checkout_ok
             })
+
             if not merged_log.get("detected_pixel_id"):
                 net_pid = self._extract_pixel_id_from_network(all_requests)
                 if net_pid:
@@ -3812,6 +3998,7 @@ originalPermissionsQuery(parameters)
                     merged_log["pixel_id_source"] = "network_config_bundle"
                     merged_log["engine_used"] = f"funnel_{runner_name}_network"
                     logger.info(f"[FUNNEL/{runner_name}] Pixel from network config (checkout): {net_pid}")
+
             captures = self._wait_for_fbq_and_capture(page, all_requests, timeout=25)
             merged_log = self._merge_funnel_captures(merged_log, captures, "checkout")
             self._record_meta_delta(merged_log, all_requests, page, "checkout")
@@ -3844,6 +4031,7 @@ originalPermissionsQuery(parameters)
                     merged_log["pixel_id_source"] = "network_config_bundle"
                     merged_log["engine_used"] = f"funnel_{runner_name}_network"
                     logger.info(f"[FUNNEL/{runner_name}] Pixel from network config (post-checkout): {net_pid}")
+
         except Exception as e:
             logger.warning(f"[FUNNEL/{runner_name}] Checkout attempt failed: {e}")
             merged_log["funnel_steps"].append({
@@ -3897,15 +4085,18 @@ originalPermissionsQuery(parameters)
             "fbevents_js_urls": [r["url"] for r in fbevents_hits[:3]],
             "config_bundle_urls": [r["url"] for r in config_bundle_hits[:3]],
         }
+
         merged_log["detected_pixel_ids"] = self._harvest_all_pixel_ids(all_requests, merged_log)
         merged_log["tealium_pixels"] = self._resolve_tealium_pixels(all_requests, landing_url)
         for _tp in (merged_log["tealium_pixels"] or []):
             if not any(e["pixel_id"] == _tp["pixel_id"] for e in merged_log["detected_pixel_ids"]):
                 merged_log["detected_pixel_ids"].append(
                     {"pixel_id": _tp["pixel_id"], "sources": ["tealium_static"], "hits": 1})
+
         if not merged_log.get("detected_pixel_id") and merged_log["detected_pixel_ids"]:
             merged_log["detected_pixel_id"] = merged_log["detected_pixel_ids"][0]["pixel_id"]
             merged_log["pixel_id_source"] = merged_log["detected_pixel_ids"][0]["sources"][0]
+
         # [RW-6] produce intent from page so RW-4 consumer activates
         if not merged_log.get("intent") and not merged_log.get("classified_intent"):
             try:
@@ -3915,7 +4106,9 @@ originalPermissionsQuery(parameters)
                     merged_log["intent"] = _ir.get("primary") or ""
             except Exception:
                 pass
+
         merged_log["per_pixel"] = self._attribute_events_per_pixel(merged_log)
+
         _rank = {"network_tr": 5, "network_config_bundle": 4, "fbq_track_single": 3,
                  "fbq_init": 2, "cdn_asset": 1, "tealium_static": 0}
         _best_src, _best_pid = None, None
@@ -3926,6 +4119,7 @@ originalPermissionsQuery(parameters)
         if _best_src:
             merged_log["pixel_id_source"] = _best_src
             merged_log["detected_pixel_id"] = _best_pid
+
         # Sweep for Meta signatures on ANY host. Advertisers proxy fbevents/tr
         # through first-party collectors, which domain matching cannot see.
         _fp_hits = []
@@ -3945,6 +4139,7 @@ originalPermissionsQuery(parameters)
         merged_log["first_party_meta_hits"] = _fp_hits
         if _fp_hits:
             logger.info(f"[FIRST_PARTY_META] {json.dumps(_fp_hits)[:900]}")
+
         # [FINAL_TR_SETTLE] Meta may initialise on the last page visited. Give the
         # transmission a bounded window so a late /tr is not lost from the census.
         if not merged_log.get("meta_tr_events"):
@@ -3955,14 +4150,17 @@ originalPermissionsQuery(parameters)
                 self._merge_funnel_captures(merged_log, _caps, "final_settle")
                 self._record_meta_delta(merged_log, all_requests, page, "final_settle")
             logger.info(f"[FINAL_TR_SETTLE] tr={len(merged_log.get('meta_tr_events') or [])}")
+
         merged_log["pixel_census"] = self._pixel_census(merged_log)
         _cen = merged_log["pixel_census"]
         if _cen.get("primary_pixel_id") and not merged_log.get("detected_pixel_id"):
             merged_log["detected_pixel_id"] = _cen["primary_pixel_id"]
         merged_log["pixel_validations"] = _cen.get("all_validations") or merged_log.get("pixel_validations")
+
         merged_log["worker_harvest"] = pf.harvest_workers(page)
         if merged_log["worker_harvest"]:
             logger.info(f"[WORKER_HARVEST] {json.dumps(merged_log['worker_harvest'], default=str)[:800]}")
+
         merged_log["frame_harvest"] = pf.harvest_frames(
             page, id(page) in getattr(self, "_mw_page_ids", set()))
         for _fr in merged_log["frame_harvest"]:
@@ -3973,6 +4171,7 @@ originalPermissionsQuery(parameters)
                         {"pixel_id": _pid, "sources": ["subframe"], "hits": 1})
         if merged_log["frame_harvest"]:
             logger.info(f"[FRAME_HARVEST] {json.dumps(merged_log['frame_harvest'], default=str)[:1200]}")
+
         _gtag = []
         for _r in all_requests:
             if not isinstance(_r, dict):
@@ -3983,6 +4182,7 @@ originalPermissionsQuery(parameters)
         merged_log["gtag_ids"] = _gtag
         if _gtag:
             logger.info(f"[GTAG_IDS] {json.dumps(_gtag)}")
+
         merged_log["meta_fb_observations"] = meta_fb_summary
         merged_log["tracking_diagnostics"] = self._dump_tracking_diagnostics(page, all_requests)
         logger.warning(f"[FUNNEL/{runner_name}] META_FB_OBSERVATIONS: {json.dumps(meta_fb_summary, default=str)[:2000]}")
@@ -3995,11 +4195,12 @@ originalPermissionsQuery(parameters)
         """Multi-page funnel audit with post-funnel Meta validation."""
         result = None
         camoufox_result = None
+
         if CAMOUFOX_AVAILABLE:
             logger.info(f"[FUNNEL] Attempting with Camoufox for {landing_url}")
             try:
                 with Camoufox(headless=False, main_world_eval=True,
-                    exclude_addons=[DefaultAddons.UBO]) as browser:
+                              exclude_addons=[DefaultAddons.UBO]) as browser:
                     context = browser.new_context()
                     try:
                         context.add_init_script("mw:" + FBQ_INTERCEPTOR_JS)
@@ -4017,14 +4218,15 @@ originalPermissionsQuery(parameters)
                     )
                     camoufox_result = result
                     context.close()
-                    _net_grade = (bool(result.get("meta_tr_events"))
-                                  or bool(result.get("meta_config_seen"))
-                                  or bool(result.get("fbq_events_observed")))
-                    if result.get("detected_pixel_id") and _net_grade:
-                        logger.info("[FUNNEL] Camoufox yielded NETWORK-grade pixel evidence. Skipping Ghost.")
-                    else:
-                        logger.info("[FUNNEL] Camoufox yielded no pixel. Trying Ghost, preserving Camoufox evidence.")
-                        result = None
+
+                _net_grade = (bool(result.get("meta_tr_events"))
+                              or bool(result.get("meta_config_seen"))
+                              or bool(result.get("fbq_events_observed")))
+                if result.get("detected_pixel_id") and _net_grade:
+                    logger.info("[FUNNEL] Camoufox yielded NETWORK-grade pixel evidence. Skipping Ghost.")
+                else:
+                    logger.info("[FUNNEL] Camoufox yielded no pixel. Trying Ghost, preserving Camoufox evidence.")
+                    result = None
             except Exception as e:
                 logger.warning(f"[FUNNEL] Camoufox funnel failed: {e}")
 
@@ -4039,6 +4241,7 @@ originalPermissionsQuery(parameters)
                     "has_shared_event_id": False, "has_unhashed_pii": False,
                     "fbq_events_observed": [], "funnel_steps": [],
                 }
+
             logger.info(f"[FUNNEL] Attempting with Ghost Protocol for {landing_url}")
             with sync_playwright() as p:
                 browser = p.chromium.launch(
@@ -4089,6 +4292,7 @@ originalPermissionsQuery(parameters)
                     s = json.dumps(x, sort_keys=True, default=str)
                     if s not in seen:
                         a.append(x); seen.add(s)
+
             ids = {e["pixel_id"]: e for e in (strong.get("detected_pixel_ids") or [])}
             for e in (weak.get("detected_pixel_ids") or []):
                 t = ids.setdefault(e["pixel_id"], {"pixel_id": e["pixel_id"], "sources": [], "hits": 0})
@@ -4097,16 +4301,19 @@ originalPermissionsQuery(parameters)
                         t["sources"].append(sc)
                 t["hits"] = max(t.get("hits", 0), e.get("hits", 0))
             strong["detected_pixel_ids"] = list(ids.values())
+
             for k in ("tealium_pixels", "payment_stage", "operator_session"):
                 if not strong.get(k) and weak.get(k):
                     strong[k] = weak[k]
+
             for k in ("meta_config_seen", "meta_fbevents_loaded", "pixel_fired"):
                 strong[k] = bool(strong.get(k)) or bool(weak.get(k))
+
             if not strong.get("detected_pixel_id") and weak.get("detected_pixel_id"):
                 strong["detected_pixel_id"] = weak["detected_pixel_id"]
                 strong["pixel_id_source"] = weak.get("pixel_id_source")
-            return strong
 
+            return strong
 
         def _evidence_score(r):
             if not r:
@@ -4124,13 +4331,15 @@ originalPermissionsQuery(parameters)
                 + len(r.get("funnel_steps") or [])
                 - (50 if r.get("blocked_status") else 0)
             )
+
         if _evidence_score(camoufox_result) > _evidence_score(result):
             logger.info("[FUNNEL] Camoufox run carried stronger evidence. Using it.")
             result = camoufox_result
-            result = _union_engine_evidence(result, camoufox_result if result is not camoufox_result else None)
 
+        result = _union_engine_evidence(result, camoufox_result if result is not camoufox_result else None)
         if result is not None and camoufox_result is not None and result is not camoufox_result:
             result = _union_engine_evidence(result, camoufox_result)
+
         if result and result.get("detected_pixel_id"):
             pid = result["detected_pixel_id"]
             logger.info(f"[FUNNEL] Validating pixel {pid} against Meta config...")
@@ -4160,6 +4369,7 @@ originalPermissionsQuery(parameters)
         elif result:
             result["pixel_validation"] = None
             result["tracking_mode_inferred"] = "unknown"
+
         return result
 
     # ------------------------------------------------------------------ #
@@ -4190,7 +4400,6 @@ originalPermissionsQuery(parameters)
 
     def _finalize_evidence(self, log: dict, page=None, referer_url: str = "") -> dict:
         """[P0-A] Shared evidence finalizer built ONLY from existing methods.
-
         Eight of nine swarm return paths previously bypassed the funnel-only
         enrichment tail, so census / per-pixel / tealium / gtag / frames / workers
         were lost whenever an earlier tier succeeded. Page-dependent calls are
@@ -4220,11 +4429,11 @@ originalPermissionsQuery(parameters)
                 log["gtag_ids"] = _gtag
             if not log.get("pixel_census"):
                 log["pixel_census"] = self._pixel_census(log)
-                _cen = log["pixel_census"] or {}
-                if _cen.get("primary_pixel_id") and not log.get("detected_pixel_id"):
-                    log["detected_pixel_id"] = _cen["primary_pixel_id"]
-                if _cen.get("all_validations") and not log.get("pixel_validations"):
-                    log["pixel_validations"] = _cen["all_validations"]
+            _cen = log["pixel_census"] or {}
+            if _cen.get("primary_pixel_id") and not log.get("detected_pixel_id"):
+                log["detected_pixel_id"] = _cen["primary_pixel_id"]
+            if _cen.get("all_validations") and not log.get("pixel_validations"):
+                log["pixel_validations"] = _cen["all_validations"]
             if page is not None:
                 if not log.get("worker_harvest"):
                     log["worker_harvest"] = pf.harvest_workers(page)
@@ -4251,6 +4460,7 @@ originalPermissionsQuery(parameters)
                 "pixel_evidence_grade": "exempt_unmeasured",
                 "has_event_data": True, "fbq_events_observed": [],
             }
+
         final_log = {
             "pixel_fired": False, "requests": [], "capi_events": [],
             "has_unhashed_pii": False, "has_initiate_checkout": False,
@@ -4261,6 +4471,7 @@ originalPermissionsQuery(parameters)
             "platform_hints": [], "engine_used": "none",
             "has_event_data": False, "fbq_events_observed": [],
         }
+
         gtm_id = None
         _tier1_html = None
 
@@ -4272,6 +4483,17 @@ originalPermissionsQuery(parameters)
             logger.info(f"[SWARM] SUCCESS via Shopify Sandbox! Pixel: {sandbox_log['detected_pixel_id']}")
             final_log["pixel_validation"] = self._validate_pixel_via_config(sandbox_log["detected_pixel_id"])
             final_log["tracking_mode_inferred"] = self._infer_tracking_mode(final_log)
+            # [SEED: 2399] ECOMMERCE FUNNEL MANDATORY GATE
+            # If we found a pixel BUT this is an ecommerce store AND we haven't walked the funnel yet:
+            # DO NOT RETURN YET. ESCALATE TO FUNNEL.
+            if (self._looks_like_ecommerce(url) or force_ecommerce) and not final_log.get("funnel_steps"):
+                logger.info(f"[SWARM] Pixel found but Ecommerce Funnel incomplete. Escalating...")
+                try:
+                    funnel_res = self.probe_funnel(url)
+                    # Union evidence: Keep static pixel proof, ADD funnel dynamics
+                    final_log = self._union_engine_evidence(final_log, funnel_res)
+                except Exception as fe:
+                    logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.")
             return self._finalize_evidence(final_log, referer_url=url)
 
         # --- TIER 1: Static GTM Resolver (early, before browser engines) ---
@@ -4295,6 +4517,17 @@ originalPermissionsQuery(parameters)
                             logger.info(f"[SWARM] SUCCESS via GTM Static Resolver! Pixel: {best_pid}")
                             final_log["pixel_validation"] = self._validate_pixel_via_config(best_pid)
                             final_log["tracking_mode_inferred"] = self._infer_tracking_mode(final_log)
+                            # [SEED: 2399] ECOMMERCE FUNNEL MANDATORY GATE
+                            # If we found a pixel BUT this is an ecommerce store AND we haven't walked the funnel yet:
+                            # DO NOT RETURN YET. ESCALATE TO FUNNEL.
+                            if (self._looks_like_ecommerce(url) or force_ecommerce) and not final_log.get("funnel_steps"):
+                                logger.info(f"[SWARM] Pixel found but Ecommerce Funnel incomplete. Escalating...")
+                                try:
+                                    funnel_res = self.probe_funnel(url)
+                                    # Union evidence: Keep static pixel proof, ADD funnel dynamics
+                                    final_log = self._union_engine_evidence(final_log, funnel_res)
+                                except Exception as fe:
+                                    logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.")
                             return self._finalize_evidence(final_log, referer_url=url)
             except Exception as e:
                 logger.debug(f"[SWARM] Early GTM check failed: {e}")
@@ -4309,6 +4542,17 @@ originalPermissionsQuery(parameters)
                     logger.info(f"[SWARM] SUCCESS via invisible_playwright! Pixel: {iw_log['detected_pixel_id']}")
                     final_log["pixel_validation"] = self._validate_pixel_via_config(iw_log["detected_pixel_id"])
                     final_log["tracking_mode_inferred"] = self._infer_tracking_mode(final_log)
+                    # [SEED: 2399] ECOMMERCE FUNNEL MANDATORY GATE
+                    # If we found a pixel BUT this is an ecommerce store AND we haven't walked the funnel yet:
+                    # DO NOT RETURN YET. ESCALATE TO FUNNEL.
+                    if (self._looks_like_ecommerce(url) or force_ecommerce) and not final_log.get("funnel_steps"):
+                        logger.info(f"[SWARM] Pixel found but Ecommerce Funnel incomplete. Escalating...")
+                        try:
+                            funnel_res = self.probe_funnel(url)
+                            # Union evidence: Keep static pixel proof, ADD funnel dynamics
+                            final_log = self._union_engine_evidence(final_log, funnel_res)
+                        except Exception as fe:
+                            logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.")
                     return self._finalize_evidence(final_log, referer_url=url)
                 elif iw_log.get("blocked_status"):
                     logger.warning(f"[SWARM] invisible_playwright blocked ({iw_log['blocked_status']}). Falling back.")
@@ -4325,11 +4569,22 @@ originalPermissionsQuery(parameters)
                 final_log["detected_pixel_id"] = cf_log["detected_pixel_id"]
                 final_log["pixel_validation"] = self._validate_pixel_via_config(cf_log["detected_pixel_id"])
                 final_log["tracking_mode_inferred"] = self._infer_tracking_mode(final_log)
+                # [SEED: 2399] ECOMMERCE FUNNEL MANDATORY GATE
+                # If we found a pixel BUT this is an ecommerce store AND we haven't walked the funnel yet:
+                # DO NOT RETURN YET. ESCALATE TO FUNNEL.
+                if (self._looks_like_ecommerce(url) or force_ecommerce) and not final_log.get("funnel_steps"):
+                    logger.info(f"[SWARM] Pixel found but Ecommerce Funnel incomplete. Escalating...")
+                    try:
+                        funnel_res = self.probe_funnel(url)
+                        # Union evidence: Keep static pixel proof, ADD funnel dynamics
+                        final_log = self._union_engine_evidence(final_log, funnel_res)
+                    except Exception as fe:
+                        logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.")
                 return self._finalize_evidence(final_log, referer_url=url)
             elif cf_log.get("blocked_status"):
                 logger.warning(f"[SWARM] Camoufox Blocked. Falling back to Ghost Protocol.")
             else:
-                logger.info(f"[SWARM] Camoufox completed but no Pixel found. Trying Ghost Protocol.")
+                logger.info(f"[SWARM] Camoufox completed but no Pixel Found. Trying Ghost Protocol.")
 
         # --- TIER 4: Ghost Protocol ---
         logger.info(f"[SWARM] Starting Ghost Protocol for {url}...")
@@ -4341,20 +4596,33 @@ originalPermissionsQuery(parameters)
                 final_log["requests"].extend(new_reqs)
             else:
                 final_log.update(ghost_log)
+
             for k in ("has_event_data", "has_add_to_cart", "has_initiate_checkout",
-                       "has_purchase_event", "has_shared_event_id", "has_unhashed_pii",
-                       "fbq_events_observed"):
+                      "has_purchase_event", "has_shared_event_id", "has_unhashed_pii",
+                      "fbq_events_observed"):
                 if ghost_log.get(k) not in (None, False, [], ""):
                     final_log[k] = ghost_log[k]
+
             if ghost_log.get("detected_pixel_id"):
                 logger.info(f"[SWARM] SUCCESS via Ghost Protocol! Pixel: {ghost_log['detected_pixel_id']}")
                 final_log["detected_pixel_id"] = ghost_log["detected_pixel_id"]
                 final_log["pixel_validation"] = self._validate_pixel_via_config(ghost_log["detected_pixel_id"])
                 final_log["tracking_mode_inferred"] = self._infer_tracking_mode(final_log)
+                # [SEED: 2399] ECOMMERCE FUNNEL MANDATORY GATE
+                # If we found a pixel BUT this is an ecommerce store AND we haven't walked the funnel yet:
+                # DO NOT RETURN YET. ESCALATE TO FUNNEL.
+                if (self._looks_like_ecommerce(url) or force_ecommerce) and not final_log.get("funnel_steps"):
+                    logger.info(f"[SWARM] Pixel found but Ecommerce Funnel incomplete. Escalating...")
+                    try:
+                        funnel_res = self.probe_funnel(url)
+                        # Union evidence: Keep static pixel proof, ADD funnel dynamics
+                        final_log = self._union_engine_evidence(final_log, funnel_res)
+                    except Exception as fe:
+                        logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.")
                 return self._finalize_evidence(final_log, referer_url=url)
+
             if ghost_log.get("gtm_id"):
                 final_log["gtm_id"] = ghost_log["gtm_id"]
-
 
         # --- TIER 4.5: Tor-routed HTML + Universal Asset Sweep ---
         # Reuses TIER 1 HTML when present. Engages ManagedTor circuit rotation
@@ -4368,6 +4636,7 @@ originalPermissionsQuery(parameters)
                     logger.info(f"[SWARM] Tor HTML fetch unavailable ({_tor_err}). Asset sweep skipped.")
             except Exception as e:
                 logger.debug(f"[SWARM] Tor HTML fetch failed: {e}")
+
         if _sweep_html:
             try:
                 asset_pixels = self._universal_asset_scan(_sweep_html, urlparse(url).netloc)
@@ -4381,10 +4650,20 @@ originalPermissionsQuery(parameters)
                     final_log["pixel_validation"] = self._validate_pixel_via_config(best_pid)
                     final_log["tracking_mode_inferred"] = self._infer_tracking_mode(final_log)
                     logger.info(f"[SWARM] SUCCESS via Universal Asset Sweep! Pixel: {best_pid} (score={best_score})")
+                    # [SEED: 2399] ECOMMERCE FUNNEL MANDATORY GATE
+                    # If we found a pixel BUT this is an ecommerce store AND we haven't walked the funnel yet:
+                    # DO NOT RETURN YET. ESCALATE TO FUNNEL.
+                    if (self._looks_like_ecommerce(url) or force_ecommerce) and not final_log.get("funnel_steps"):
+                        logger.info(f"[SWARM] Pixel found but Ecommerce Funnel incomplete. Escalating...")
+                        try:
+                            funnel_res = self.probe_funnel(url)
+                            # Union evidence: Keep static pixel proof, ADD funnel dynamics
+                            final_log = self._union_engine_evidence(final_log, funnel_res)
+                        except Exception as fe:
+                            logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.")
                     return self._finalize_evidence(final_log, referer_url=url)
             except Exception as e:
                 logger.debug(f"[SWARM] Universal asset sweep failed: {e}")
-
 
         # --- TIER 5: Universal Data Extractor ---
         logger.info(f"[SWARM] Engaging Universal Data Extractor...")
@@ -4397,6 +4676,17 @@ originalPermissionsQuery(parameters)
             logger.info(f"[SWARM] SUCCESS via Universal Extractor! Pixel: {extraction_result['detected_pixel_id']}")
             final_log["pixel_validation"] = self._validate_pixel_via_config(extraction_result["detected_pixel_id"])
             final_log["tracking_mode_inferred"] = self._infer_tracking_mode(final_log)
+            # [SEED: 2399] ECOMMERCE FUNNEL MANDATORY GATE
+            # If we found a pixel BUT this is an ecommerce store AND we haven't walked the funnel yet:
+            # DO NOT RETURN YET. ESCALATE TO FUNNEL.
+            if (self._looks_like_ecommerce(url) or force_ecommerce) and not final_log.get("funnel_steps"):
+                logger.info(f"[SWARM] Pixel found but Ecommerce Funnel incomplete. Escalating...")
+                try:
+                    funnel_res = self.probe_funnel(url)
+                    # Union evidence: Keep static pixel proof, ADD funnel dynamics
+                    final_log = self._union_engine_evidence(final_log, funnel_res)
+                except Exception as fe:
+                    logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.")
             return self._finalize_evidence(final_log, referer_url=url)
 
         # --- TIER 6: Funnel escalation for e-commerce targets ---
@@ -4426,6 +4716,7 @@ originalPermissionsQuery(parameters)
                     final_log["has_shared_event_id"] = funnel.get("has_shared_event_id", True)
                     final_log["has_unhashed_pii"] = funnel.get("has_unhashed_pii", False)
                     final_log["funnel_steps"] = funnel.get("funnel_steps", [])
+
                     for _k in (
                         "requests",
                         "capi_events",
@@ -4469,6 +4760,7 @@ originalPermissionsQuery(parameters)
                     ):
                         if funnel.get(_k) not in (None, [], {}, ""):
                             final_log[_k] = funnel[_k]
+
                     final_log["blocked_status"] = None
                     _pv = funnel.get("pixel_validation") or {}
                     if funnel.get("detected_pixel_id"):
@@ -4488,6 +4780,7 @@ originalPermissionsQuery(parameters)
                     return self._finalize_evidence(final_log, referer_url=url)
             except Exception as e:
                 logger.warning(f"[SWARM] Funnel escalation failed: {e}")
+
         final_log["blocked_status"] = "ALL_VECTORS_FAILED"
         logger.error(f"[SWARM] Critical Failure: No Pixel ID found.")
         return self._finalize_evidence(final_log, referer_url=url)
@@ -4519,6 +4812,7 @@ originalPermissionsQuery(parameters)
         """
         if not cffi_requests:
             return False
+
         proxy_cfg = self.tor_daemon.get_proxy_config()
         markers = [
             "shopify", "cdn.shopify.com", "myshopify",
@@ -4534,6 +4828,7 @@ originalPermissionsQuery(parameters)
             "shopping bag", "mini-cart", "minicart", "cart-count", "basket-count",
             "checkout-button",
         ]
+
         try:
             # [STEALTH_DELEGATION] Use system's own multi-layer WAF bypass engine
             # instead of reimplementing transport logic inline. Proven superior:
@@ -4543,6 +4838,7 @@ originalPermissionsQuery(parameters)
             _html = stealth_fetch(url, max_retries=2)
             if _html is None:
                 raise RuntimeError("ECOMM transport unavailable (all stealth layers failed): " + url)
+
             # [P0-1] stealth_fetch returns text only, which discarded the platform
             # fingerprints this detector depends on. Recover the REAL response.
             # Tor-first then direct, mirroring the original detector transport.
@@ -4559,17 +4855,21 @@ originalPermissionsQuery(parameters)
             if resp is None:
                 resp = type("_StealthBody", (), {"text": _html, "headers": {}, "status_code": 200})()
                 logger.debug("[ECOMM] header recovery unavailable; body-only detection")
+
             body = (resp.text or "").lower()
             headers_str = str(resp.headers).lower()
+
             if any(m in body for m in markers):
                 logger.info(f"[ECOMM] Body marker hit on {url}")
                 return True
+
             if any(h in headers_str for h in ("x-shopid", "x-shopify-stage",
-                                              "x-sorting-hat-pod", "x-dw-",
-                                              "x-magento", "x-hybris",
-                                              "x-commerce", "set-cookie: dwanonymous")):
+                                               "x-sorting-hat-pod", "x-dw-",
+                                               "x-magento", "x-hybris",
+                                               "x-commerce", "set-cookie: dwanonymous")):
                 logger.info(f"[ECOMM] Shopify header hit on {url}")
                 return True
+
             for probe_path in ("/cart", "/cart.js", "/basket", "/bag",
                                "/trolley", "/checkout"):
                 try:
@@ -4599,6 +4899,7 @@ originalPermissionsQuery(parameters)
                             return True
                 except Exception:
                     pass
+
             try:
                 products_resp = cffi_requests.get(
                     urljoin(url, "/products.json?limit=1"),
@@ -4616,6 +4917,7 @@ originalPermissionsQuery(parameters)
                         pass
             except Exception:
                 pass
+
             try:
                 wc_resp = cffi_requests.get(
                     urljoin(url, "/wp-json/wc/store/products"),
@@ -4628,12 +4930,15 @@ originalPermissionsQuery(parameters)
                     return True
             except Exception:
                 pass
+
             if "bigcommerce" in headers_str or "stencil" in headers_str:
                 logger.info(f"[ECOMM] BigCommerce header hit on {url}")
                 return True
+
             if len(body) < 6000:
                 logger.info(f"[ECOMM_STUB] body only {len(body)} bytes on {url}; "
                             f"marker absence is not proof of non-commerce")
+
             # [ECOMM_STORE_LEVEL] Some retailers carry product markup only on
             # category/product pages. Before declaring non-commerce, test two
             # store-level signals that hold regardless of which page we landed on:
@@ -4647,8 +4952,8 @@ originalPermissionsQuery(parameters)
                                 "/rest/model?template=cart", "/checkout/cart"):
                         try:
                             _er = cffi_requests.get("https://" + _host + _ep,
-                                                   impersonate="chrome120", timeout=8,
-                                                   allow_redirects=False)
+                                                    impersonate="chrome120", timeout=8,
+                                                    allow_redirects=False)
                             if _er.status_code in (200, 401, 403):
                                 logger.info(f"[ECOMM_STORE_LEVEL] {_ep} -> {_er.status_code} on {_host}")
                                 return True
@@ -4662,6 +4967,7 @@ originalPermissionsQuery(parameters)
                             return True
             except Exception as _se:
                 logger.debug(f"[ECOMM_STORE_LEVEL] skipped: {_se}")
+
             logger.info(f"[ECOMM] No e-commerce signals found for {url}")
             return False
         except Exception as e:

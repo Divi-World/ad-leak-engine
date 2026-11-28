@@ -213,8 +213,62 @@ class L2TrackingScanner(AbstractLeakScanner):
             elif _probe_tracking_mode == "browser_pixel_active":
                 tracking_architecture = "BROWSER_ONLY"
 
+        _live_transmission_evidence = (
+            _probe_evidence_grade == "network_transmission"
+            or bool(_probe_fbq_events)
+            or bool(_probe_funnel_steps)
+            or (
+                isinstance(_probe_census, dict)
+                and int(_probe_census.get("transmitting", 0) or 0) > 0
+            )
+            or (
+                isinstance(_probe_pixel_validation, dict)
+                and _probe_pixel_validation.get("verdict") == "real_pixel_confirmed_by_config"
+                and _probe_tracking_mode == "browser_pixel_active"
+            )
+        )
+
         # Early Exit for Blocked/WAF scenarios
         if fetch_blocked or waf_blocked or (req_count < 5 and not browser_pixel_active and not server_capi_active):
+
+            if _live_transmission_evidence:
+                return [Leak(
+                    page_id=page.id,
+                    tier="L2",
+                    signal="enterprise_security_wall",
+                    severity=0.25,
+                    recommendation=(
+                        "INTELLIGENCE: Some automated probe paths were obstructed by bot protection, "
+                        "but live telemetry evidence was still captured through escalation. "
+                        "This is not a total telemetry blind spot. Recommend manual Meta Events Manager validation "
+                        "for enterprise-grade verification."
+                    ),
+                    evidence={
+                        "network_requests": f"Analyzed {req_count} network requests.",
+                        "waf_blocked": waf_blocked,
+                        "waf_markers": waf_markers,
+                        "fetch_blocked": fetch_blocked,
+                        "telemetry_reason_code": "partial_observation_after_escalation",
+                        "prospect_intent": intent.get("primary"),
+                        "tracking_architecture": tracking_architecture,
+                        "capi_sniffer_status": "PARTIAL_AFTER_ESCALATION",
+                        "detected_pixel_id": primary_pixel_id,
+                        "detected_pixel_ids": _probe_pixel_set,
+                        "pixel_validations": _probe_pixel_validations,
+                        "per_pixel": _probe_per_pixel,
+                        "pixel_evidence_grade": _probe_evidence_grade,
+                        "payment_stage": _probe_payment_stage,
+                        "checkout_blockers": _probe_blockers,
+                        "boundary_evidence": _probe_boundary,
+                        "consent_at_gate": _probe_consent,
+                        "blocked_requests": _probe_blocked_requests,
+                        "pixel_census": _probe_census,
+                        "pixel_validation": _probe_pixel_validation,
+                        "tracking_mode_inferred": _probe_tracking_mode,
+                        "observed_events": _probe_fbq_events,
+                        "funnel_steps": _probe_funnel_steps,
+                    },
+                )]
 
             # [SEED: 2399] DISTINGUISH BETWEEN TOTAL BLOCK AND PARTIAL SUCCESS
             if net_log.get("blocked_status") == "ENTERPRISE_WAF_BLOCKED":

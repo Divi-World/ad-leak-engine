@@ -54,6 +54,64 @@ PLATFORM_SIGNATURES = {
             "webflow.js",
         ],
     },
+        "sfcc": {
+        "primary": [
+            "on/demandware.store",
+            "demandware.static",
+            "dwvar_",
+            "x-argos-brand",
+            "dwanonymous",
+            "x-dw-",
+        ],
+        "secondary": [
+            "salesforce commerce",
+            "sfcc",
+            "basket-api/v1/basket/items",
+            "/basket/fulfilment",
+        ],
+    },
+    "demandware": {
+        "primary": [
+            "on/demandware.store",
+            "demandware.static",
+            "dwvar_",
+            "dwanonymous",
+            "x-dw-",
+        ],
+        "secondary": [
+            "demandware",
+            "sfcc",
+        ],
+    },
+    "magento": {
+        "primary": [
+            "mage/cookies",
+            "x-magento",
+            "pub/static/frontend",
+            "Magento_",
+            "customer-data",
+        ],
+        "secondary": [
+            "magento",
+        ],
+    },
+    "hybris": {
+        "primary": [
+            "x-hybris",
+            "hybris",
+        ],
+        "secondary": [
+            "sap hybris",
+        ],
+    },
+    "commercetools": {
+        "primary": [
+            "commercetools",
+        ],
+        "secondary": [
+            "ctp",
+        ],
+    },
 }
 
 # Custom platform is the fallback when no signatures match

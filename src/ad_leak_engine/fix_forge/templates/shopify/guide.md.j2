@@ -1,9 +1,23 @@
 # {{ platform }} Fix Guide — Ad-Leak-Engine [SEED: 2399]
 
+{% if leak %}
+## Detected Leak
+- **Signal:** `{{ leak.signal }}`
+- **Tier:** {{ leak.tier }}
+- **Recommendation:** {{ leak.recommendation }}
+{% elif leaks %}
+## Detected Leaks Resolved By This Fix
+{% for l in leaks %}
+- **Signal:** `{{ l.signal }}`
+- **Tier:** {{ l.tier }}
+- **Recommendation:** {{ l.recommendation }}
+{% endfor %}
+{% else %}
 ## Detected Leak
 - **Signal:** `{{ leak_signal }}`
 - **Tier:** {{ tier }}
 - **Recommendation:** {{ recommendation }}
+{% endif %}
 
 {% if tier == "L1" %}
 ## Strategic Action Plan

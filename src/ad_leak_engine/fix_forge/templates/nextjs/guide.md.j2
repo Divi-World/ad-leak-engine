@@ -1,0 +1,17 @@
+# Next.js Remediation Guide
+
+## Detected Issues
+{% if leaks %}
+{% for leak in leaks %}
+- **{{ leak.signal }}**: {{ leak.recommendation }}
+{% endfor %}
+{% elif leak %}
+- **{{ leak.signal }}**: {{ leak.recommendation }}
+{% else %}
+- No leak context supplied.
+{% endif %}
+
+## Recommended Fixes
+1. Install Meta Pixel SDK: `npm install react-facebook-pixel`
+2. Wrap App Component with Pixel Provider.
+3. Ensure Server-Side Rendering (SSR) compatibility for tracking scripts.
