@@ -4340,7 +4340,8 @@ navigator.permissions.query = (parameters) => (
                 return strong
             for k in ("meta_tr_events", "fbq_raw_calls", "blocked_requests",
                       "request_attempts", "capi_events", "boundary_evidence",
-                      "checkout_blockers", "consent_events", "meta_observations_by_step"):
+                      "checkout_blockers", "consent_events", "meta_observations_by_step",
+                      "requests"):
                 a = strong.setdefault(k, [])
                 seen = {json.dumps(x, sort_keys=True, default=str) for x in a if isinstance(x, (dict, list))}
                 for x in (weak.get(k) or []):
@@ -4357,9 +4358,15 @@ navigator.permissions.query = (parameters) => (
                 t["hits"] = max(t.get("hits", 0), e.get("hits", 0))
             strong["detected_pixel_ids"] = list(ids.values())
 
-            for k in ("tealium_pixels", "payment_stage", "operator_session"):
+            for k in ("tealium_pixels", "payment_stage", "operator_session",
+                      "meta_fb_observations", "gtm_id", "tracking_diagnostics"):
                 if not strong.get(k) and weak.get(k):
                     strong[k] = weak[k]
+
+            # [SEED: 2399] gtag_ids hold strings; dedupe order-preserving.
+            _gt = list(dict.fromkeys((strong.get("gtag_ids") or []) + (weak.get("gtag_ids") or [])))
+            if _gt:
+                strong["gtag_ids"] = _gt
 
             for k in ("meta_config_seen", "meta_fbevents_loaded", "pixel_fired"):
                 strong[k] = bool(strong.get(k)) or bool(weak.get(k))
@@ -4384,8 +4391,16 @@ navigator.permissions.query = (parameters) => (
                 + (20 if g.get("attempted") else 0)
                 + (5 if g.get("payment_reached") else 0)
                 + len(r.get("funnel_steps") or [])
+                # [SEED: 2399] Access evidence. A session that loaded real pages and found
+                # tag management outranks one that only ever saw a challenge shell.
+                # Capped far below pixel weight so pixel outcomes always rank first.
+                + min(len(r.get("requests") or []) // 10, 20)
+                + (15 if r.get("gtm_id") else 0)
                 - (50 if r.get("blocked_status") else 0)
             )
+
+        # [SEED: 2399] Retain the non-selected session; its findings must still be unioned.
+        _other_session = result if result is not camoufox_result else None
 
         if _evidence_score(camoufox_result) > _evidence_score(result):
             logger.info("[FUNNEL] Camoufox run carried stronger evidence. Using it.")
@@ -4394,6 +4409,8 @@ navigator.permissions.query = (parameters) => (
         result = _union_engine_evidence(result, camoufox_result if result is not camoufox_result else None)
         if result is not None and camoufox_result is not None and result is not camoufox_result:
             result = _union_engine_evidence(result, camoufox_result)
+        if result is not None and _other_session is not None and _other_session is not result:
+            result = _union_engine_evidence(result, _other_session)
 
         if result and result.get("detected_pixel_id"):
             pid = result["detected_pixel_id"]
