@@ -1443,7 +1443,7 @@ navigator.permissions.query = (parameters) => (
     # ------------------------------------------------------------------ #
     # Attempt 1: Camoufox
     # ------------------------------------------------------------------ #
-    def _probe_with_camoufox(self, url: str) -> dict | None:
+    def _probe_with_camoufox(self, url: str, force_proxy: dict | None = None) -> dict | None:
         if not CAMOUFOX_AVAILABLE:
             return None
 
@@ -1459,9 +1459,27 @@ navigator.permissions.query = (parameters) => (
         requests_log = []
 
         try:
+            # [SEED: 2399] HUMANIZED CAMOUFOX FOR ENTERPRISE WAFS
             with Camoufox(headless=False, main_world_eval=True,
                           exclude_addons=[DefaultAddons.UBO]) as browser:
-                context = browser.new_context()
+                # [SEED: 2399] DYNAMIC PROXY INJECTION FOR ENTERPRISE WAF BYPASS
+                ctx_kwargs = {}
+                
+                if force_proxy:
+                    # Map curl_cffi style {'http': 'socks5://...'} to Playwright style {'server': 'socks5://...'}
+                    _proxy_server = force_proxy.get('http') or force_proxy.get('https')
+                    if _proxy_server:
+                        # Playwright expects a dict with 'server' key
+                        ctx_kwargs['proxy'] = {
+                            'server': _proxy_server,
+                            # Optional: Add username/password if Tor requires auth (rare for local daemon)
+                            # 'username': ..., 
+                            # 'password': ...
+                        }
+                        logger.info(f"[CAMOUFOX] Injecting Tor Proxy: {_proxy_server}")
+
+                context = browser.new_context(**ctx_kwargs)
+                
                 try:
                     context.add_init_script("mw:" + FBQ_INTERCEPTOR_JS)
                 except Exception as e:
@@ -1473,6 +1491,7 @@ navigator.permissions.query = (parameters) => (
                     req_url = response.url
                     status = response.status
                     requests_log.append({"url": req_url, "method": response.request.method, "status": status})
+
                     if "facebook.com/tr" in req_url:
                         network_log["pixel_fired"] = True
                         try:
@@ -1517,6 +1536,18 @@ navigator.permissions.query = (parameters) => (
                 page.goto(url, wait_until="domcontentloaded", timeout=45000)
                 time.sleep(3)
                 content = page.content()
+
+                # [SEED: 2399] Imperva interstitial check. CF logic below untouched.
+                try:
+                    from ..shared.waf_bypass import IMPERVA_CHALLENGE_MARKERS as _IM
+                    if any(_m in content.lower() for _m in _IM):
+                        network_log["blocked_status"] = "IMPERVA_CHALLENGE"
+                        network_log["detected_waf_vendor"] = "imperva"
+                        logger.warning("[CAMOUFOX] Imperva interstitial detected - not storefront HTML.")
+                        context.close()
+                        return self._attach_requests(network_log, requests_log)
+                except Exception as _ie:
+                    logger.debug(f"[CAMOUFOX] imperva check skipped: {_ie}")
 
                 if "challenges.cloudflare.com" in content or "<title>Just a moment..." in content:
                     network_log["blocked_status"] = "CF_CHALLENGE_DETECTED"
@@ -1652,6 +1683,18 @@ navigator.permissions.query = (parameters) => (
 
                 html = page.content()
                 logger.info(f"[INVISIBLE] Loaded status={resp.status if resp else None} html_len={len(html)}")
+
+                # [SEED: 2399] Imperva interstitial check. CF logic below untouched.
+                try:
+                    from ..shared.waf_bypass import IMPERVA_CHALLENGE_MARKERS as _IM
+                    _hay = (html or "").lower()
+                    if any(_m in _hay for _m in _IM):
+                        network_log["blocked_status"] = "IMPERVA_CHALLENGE"
+                        network_log["detected_waf_vendor"] = "imperva"
+                        logger.warning("[INVISIBLE] Imperva interstitial detected - not storefront HTML.")
+                        return self._attach_requests(network_log, requests_log)
+                except Exception as _ie:
+                    logger.debug(f"[INVISIBLE] imperva check skipped: {_ie}")
 
                 # Strict Cloudflare detection — challenges.cloudflare.com alone is a false positive
                 title_lower = (page.title() or "").lower()
@@ -1954,6 +1997,17 @@ navigator.permissions.query = (parameters) => (
                 logger.info(f"[GHOST] Navigating to {url}...")
                 page.goto(url, wait_until="domcontentloaded", timeout=60000)
                 content = page.content()
+
+                # [SEED: 2399] Imperva interstitial check. CF logic below untouched.
+                try:
+                    from ..shared.waf_bypass import IMPERVA_CHALLENGE_MARKERS as _IM
+                    if any(_m in content.lower() for _m in _IM):
+                        network_log["blocked_status"] = "IMPERVA_CHALLENGE"
+                        network_log["detected_waf_vendor"] = "imperva"
+                        logger.warning("[GHOST] Imperva interstitial detected - not storefront HTML.")
+                        return self._attach_requests(network_log, requests_log)
+                except Exception as _ie:
+                    logger.debug(f"[GHOST] imperva check skipped: {_ie}")
 
                 # Strict Cloudflare detection: challenges.cloudflare.com alone is a false positive
                 _title_ghost = (page.title() or "").lower()
@@ -4199,6 +4253,7 @@ navigator.permissions.query = (parameters) => (
         if CAMOUFOX_AVAILABLE:
             logger.info(f"[FUNNEL] Attempting with Camoufox for {landing_url}")
             try:
+                # [SEED: 2399] HUMANIZED CAMOUFOX FOR FUNNEL NAVIGATION
                 with Camoufox(headless=False, main_world_eval=True,
                               exclude_addons=[DefaultAddons.UBO]) as browser:
                     context = browser.new_context()
@@ -4698,6 +4753,32 @@ navigator.permissions.query = (parameters) => (
             )
             try:
                 funnel = self.probe_funnel(url)
+                # [SEED: 2399] Preserve funnel observation regardless of pixel outcome.
+                # The gate below governs pixel identity only. Navigational and network
+                # evidence is real work performed and must never be discarded.
+                # blocked_status is deliberately NOT touched here.
+                if funnel and funnel.get("funnel_steps"):
+                    for _ok in (
+                        "funnel_steps", "requests", "meta_fb_observations",
+                        "meta_observations_by_step", "gtm_id", "gtag_ids",
+                        "tracking_diagnostics", "blocked_requests", "request_attempts",
+                        "frame_harvest", "worker_harvest", "basket_state",
+                        "fulfilment_steps", "fulfilment_result", "items_added_verified",
+                        "checkout_snapshot", "checkout_blockers", "boundary_evidence",
+                        "guest_recon", "guest_attempts", "payment_stage",
+                        "consent_events", "consent_result", "session_fingerprint",
+                        "fbq_raw_calls", "fbq_call_types", "operator_session",
+                        "detected_pixel_ids", "pixel_validations", "tealium_pixels",
+                        "pixel_census", "per_pixel",
+                    ):
+                        if funnel.get(_ok) not in (None, [], {}, ""):
+                            final_log[_ok] = funnel[_ok]
+                    logger.info(
+                        f"[SWARM] Funnel observation preserved: "
+                        f"steps={len(funnel.get('funnel_steps') or [])} "
+                        f"requests={len(funnel.get('requests') or [])}"
+                    )
+
                 if (
                     funnel.get("detected_pixel_id")
                     or funnel.get("fulfilment_result", {}).get("attempted")

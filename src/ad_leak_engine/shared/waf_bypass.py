@@ -21,6 +21,68 @@ def _get_random_user_agent() -> str:
     ]
     return random.choice(uas)
 
+import re
+
+_WAF_SIGNATURES = {
+    "imperva": [
+        r"x-iinfo",
+        r"incapsula",
+        r"visid_incap",
+        r"bsc\.racf\.com",
+        r"imperva\.com"
+    ],
+    "cloudflare": [
+        r"cf-ray",
+        r"cloudflare",
+        r"challenges\.cloudflare\.com",
+        r"__cf_bm",
+        r"just a moment"
+    ],
+    "akamai": [
+        r"x-akamai-transformed",
+        r"akamai",
+        r"bm_sv",
+        r"_abck"
+    ],
+    "datadome": [
+        r"datadome",
+        r"dd_s",
+        r"geo\.datadome\.co"
+    ]
+}
+
+# [SEED: 2399] Imperva/Incapsula interstitial markers, captured live from boots.com.
+# Deliberately narrow: none of these occur on benign pages, so they cannot cause
+# the false positives a bare "cloudflare"/"akamai" substring match would.
+IMPERVA_CHALLENGE_MARKERS = (
+    "pardon our interruption",
+    "_incapsula_resource",
+    "incap_ses_",
+    "visid_incap",
+    "x-iinfo",
+    "initializeprotection",
+    "reeseskip",
+    "distil_referrer",
+    "interstitial-inprogress",
+)
+
+def detect_waf_vendor(response_headers: dict | None, response_body: str | None) -> str:
+    """
+    [SEED: 2399] FORENSIC WAF IDENTIFICATION
+    Returns 'unknown' if no match found.
+    """
+    headers_str = str(response_headers or {}).lower()
+    body_str = (response_body or "")[:5000].lower()
+    
+    combined_blob = f"{headers_str} {body_str}"
+    
+    for vendor, patterns in _WAF_SIGNATURES.items():
+        for pat in patterns:
+            if re.search(pat, combined_blob, re.IGNORECASE):
+                return vendor
+                
+    return "unknown"
+
 def stealth_fetch(url: str, max_retries: int = 3) -> Optional[str]:
     """
     Attempt to fetch URL using escalating stealth techniques.
