@@ -85,6 +85,30 @@ class TelemetryCollector:
 
                 # If blocked or empty, log and proceed to fallback
                 if waf_blocked:
+                    # [SEED: 2399] FORENSIC WAF IDENTIFICATION FOR ADAPTIVE RESPONSE
+                    try:
+                        from ..shared.waf_bypass import detect_waf_vendor
+                        
+                        # Extract headers/body preview from network_log if available
+                        _hdrs = network_log.get("response_headers", {})
+                        _body_preview = ""
+                        if isinstance(network_log.get("html"), str):
+                            _body_preview = network_log["html"][:5000]
+                        elif isinstance(network_log.get("requests"), list):
+                            # Try to grab body from first successful request if possible
+                            for r in network_log["requests"]:
+                                if r.get("status") == 200 and "body" in r:
+                                    _body_preview = str(r["body"])[:5000]
+                                    break
+                        
+                        _vendor = detect_waf_vendor(_hdrs, _body_preview)
+                        network_log["detected_waf_vendor"] = _vendor
+                        logger.info(f"[TELEMETRY] WAF Vendor Detected: {_vendor} for {url}")
+                        
+                    except Exception as ve:
+                        logger.debug(f"[TELEMETRY] Vendor detection failed: {ve}")
+                        network_log["detected_waf_vendor"] = "unknown"
+
                     logger.warning(f"Primary Probe Blocked for {url}. Engaging Fallback.")
                 else:
                     logger.warning(f"Primary Probe Empty for {url}. Engaging Fallback.")

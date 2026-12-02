@@ -531,11 +531,13 @@ class L2LiveProbe:
                     pid = str(args[0])
                     if not out["detected_pixel_id"]:
                         out["detected_pixel_id"] = pid
-                elif call_type in ("track", "trackSingle", "trackCustom", "trackSingleCustom") and len(args) >= 1:
-                    if call_type in ("trackSingle", "trackSingleCustom") and len(args) >= 2:
+                elif call_type in ("track", "trackSingle", "trackCustom", "trackSingleCustom", "trackShopify") and len(args) >= 1:
+                    if call_type in ("trackSingle", "trackSingleCustom", "trackShopify") and len(args) >= 2:
                         evt_name = str(args[1]) if args[1] else ""
                         payload = args[2] if len(args) >= 3 and isinstance(args[2], dict) else {}
                         event_id = args[3] if len(args) >= 4 else payload.get("eventID")
+                        if isinstance(event_id, dict):
+                            event_id = event_id.get("eventID") or event_id.get("event_id")
                         if not out["detected_pixel_id"] and args[0]:
                             out["detected_pixel_id"] = str(args[0])
                     else:
@@ -678,10 +680,12 @@ navigator.permissions.query = (parameters) => (
             pid = None; ev = None; payload = {}; eid = None
             if ct == "init" and a:
                 pid = a[0]
-            elif ct in ("trackSingle", "trackSingleCustom") and len(a) >= 2:
+            elif ct in ("trackSingle", "trackSingleCustom", "trackShopify") and len(a) >= 2:
                 pid, ev = a[0], a[1]
                 payload = a[2] if len(a) >= 3 and isinstance(a[2], dict) else {}
                 eid = a[3] if len(a) >= 4 else payload.get("eventID")
+                if isinstance(eid, dict):
+                    eid = eid.get("eventID") or eid.get("event_id")
             elif ct in ("track", "trackCustom") and a:
                 pid = merged_log.get("detected_pixel_id")
                 ev = a[0]
@@ -707,6 +711,45 @@ navigator.permissions.query = (parameters) => (
             except Exception:
                 pass
 
+        # [SEED: 2399] Static-path attribution. _analyze_fbq_captures writes
+        # fbq_events_observed / fbq_events_with_event_id, but fbq_raw_calls is
+        # written ONLY by _merge_funnel_captures (funnel path). Without this
+        # loop per_pixel is empty on every static-tier success. Existing
+        # dedupe guards prevent double counting when the funnel already
+        # supplied the same events.
+        _fb_pid = merged_log.get("detected_pixel_id")
+        if _fb_pid:
+            _FLAGMAP = (("AddToCart", "has_add_to_cart"),
+                        ("InitiateCheckout", "has_initiate_checkout"),
+                        ("Purchase", "has_purchase_event"))
+            for _x in (merged_log.get("fbq_events_with_event_id") or []):
+                if not isinstance(_x, dict):
+                    continue
+                _ev, _eid = _x.get("event"), _x.get("event_id")
+                if not _ev:
+                    continue
+                s = slot(_fb_pid)
+                if "fbq_capture" not in s["sources"]:
+                    s["sources"].append("fbq_capture")
+                if _ev not in s["events"]:
+                    s["events"].append(_ev)
+                for _k, _flag in _FLAGMAP:
+                    if _ev == _k:
+                        s[_flag] = True
+                if _eid and _eid not in s["event_ids"]:
+                    s["event_ids"].append(_eid)
+            for _ev in (merged_log.get("fbq_events_observed") or []):
+                if not _ev or not isinstance(_ev, str):
+                    continue
+                s = slot(_fb_pid)
+                if "fbq_capture" not in s["sources"]:
+                    s["sources"].append("fbq_capture")
+                if _ev not in s["events"]:
+                    s["events"].append(_ev)
+                for _k, _flag in _FLAGMAP:
+                    if _ev == _k:
+                        s[_flag] = True
+
         for e in (merged_log.get("detected_pixel_ids") or []):
             s = slot(e.get("pixel_id"))
             for sc in (e.get("sources") or []):
@@ -728,6 +771,18 @@ navigator.permissions.query = (parameters) => (
                 _slot["lead_events_matched"] = _matched
                 _slot["lead_event_coverage"] = (len(_matched) / len(_expected)) if _expected else 0.0
             logger.info(f"[RW-4_LEAD_FLOW] intent={_intent} expected={_expected} pixels={list(per.keys())}")
+
+        # [SEED: 2399] Reconcile top-level flags with per-pixel proof.
+        # _analyze_fbq_captures derives flags from fbq CALL NAMES (trackShopify etc);
+        # this function derives them from /tr EVENTS. A pixel can prove AddToCart on
+        # /tr while the fbq call was named trackShopify. OR only: False->True, never
+        # True->False, so no existing positive finding can be lost.
+        for _flag in ("has_add_to_cart", "has_initiate_checkout",
+                      "has_purchase_event", "has_unhashed_pii"):
+            if any(_s.get(_flag) for _s in per.values()):
+                merged_log[_flag] = True
+        if any(_s.get("events") for _s in per.values()):
+            merged_log["has_event_data"] = True
 
         logger.info(f"[PER_PIXEL] {json.dumps(per, default=str)[:2000]}")
         return per
@@ -1030,7 +1085,7 @@ navigator.permissions.query = (parameters) => (
                 continue
             if ct == "init":
                 add(a[0], "fbq_init")
-            elif ct in ("trackSingle", "trackSingleCustom"):
+            elif ct in ("trackSingle", "trackSingleCustom", "trackShopify"):
                 add(a[0], "fbq_track_single")
 
         out = sorted(found.values(), key=lambda x: (-x["hits"], x["pixel_id"]))
@@ -2193,6 +2248,38 @@ navigator.permissions.query = (parameters) => (
             logger.info(f"[FUNNEL] Landing URL is already a product page: {base_url}")
             return base_url
 
+        # [SEED: 2399] JSON-LD Product extraction - platform-agnostic.
+        # The system already DETECTS "@type":"product" in _looks_like_ecommerce but never
+        # PARSES it. schema.org Product.url is the canonical PDP across Shopify/WebSphere/
+        # SFCC/Magento/custom, so this yields product URLs without guessing platform paths.
+        try:
+            _ld = self._mw(page, """() => {
+                const out = [];
+                const push = (n) => {
+                    if (!n || typeof n !== 'object') return;
+                    const t = n['@type'];
+                    const isProd = t === 'Product' || (Array.isArray(t) && t.includes('Product'));
+                    if (isProd && n.url) out.push(String(n.url));
+                    if (Array.isArray(n['@graph'])) for (const g of n['@graph']) push(g);
+                };
+                for (const sc of document.querySelectorAll('script[type="application/ld+json"]')) {
+                    let j; try { j = JSON.parse(sc.textContent || '{}'); } catch (e) { continue; }
+                    (Array.isArray(j) ? j : [j]).forEach(push);
+                }
+                return out;
+            }""") or []
+            _host = urlparse(base_url).netloc.lower()
+            for _u in _ld:
+                try:
+                    _fu = urljoin(base_url, _u)
+                    if urlparse(_fu).netloc.lower() == _host:
+                        logger.info(f"[FUNNEL] Product via JSON-LD: {_fu}")
+                        return _fu
+                except Exception:
+                    continue
+        except Exception as e:
+            logger.debug(f"[FUNNEL] JSON-LD extraction skipped: {e}")
+
         selectors = [
             "a[href*='/products/']",
             "a[href*='/product/']",
@@ -2316,8 +2403,9 @@ navigator.permissions.query = (parameters) => (
         if not candidates:
             logger.warning(f"[BASKET/{runner_name}] multi-item unavailable: no sibling product links discoverable. "
                            f"Proceeding with {added} verified item(s).")
-            rng.shuffle(candidates)
-            logger.info(f"[BASKET/{runner_name}] {len(candidates)} candidate product(s) discovered")
+
+        rng.shuffle(candidates)
+        logger.info(f"[BASKET/{runner_name}] {len(candidates)} candidate product(s) discovered")
 
         tried = {seed_product_url.rstrip("/")}
         for curl in candidates:
@@ -2456,13 +2544,33 @@ navigator.permissions.query = (parameters) => (
                         # item was actually accepted. A 202 can still carry a
                         # rejection (e.g. "item unavailable"), and we want to see
                         # that in the log rather than assume success.
+                        _body_text = ""
                         try:
-                            body_text = resp.text() or ""
-                            snippet = body_text[:400].replace("\n", " ")
+                            _body_text = resp.text() or ""
+                            snippet = _body_text[:400].replace("\n", " ")
                             logger.info(f"[FUNNEL] ATC response body snippet: {snippet!r}")
                         except Exception:
                             pass
-                        return True
+                        # [SEED: 2399] A 2xx can still be a REJECTION. Shopify's
+                        # /cart/update.js returns 200 with item_count=0, items=[]
+                        # when nothing was added. Proven on rhodeskin + phixclothing:
+                        # 4 "verified" adds while the basket stayed empty.
+                        # An EMPTY body (SFCC 202) is NOT a rejection.
+                        _rejected = False
+                        try:
+                            _j = json.loads(_body_text) if _body_text.strip() else None
+                        except Exception:
+                            _j = None
+                        if isinstance(_j, dict) and "item_count" in _j:
+                            _n, _items = _j.get("item_count"), _j.get("items")
+                            if _n == 0 and isinstance(_items, list) and not _items:
+                                _rejected = True
+                                logger.warning(
+                                    f"[FUNNEL] ATC REJECTED ({sel_label}) - HTTP {status} "
+                                    f"but item_count=0 items=[] on {resp.url}"
+                                )
+                        if not _rejected:
+                            return True
                 except Exception:
                     pass
 
@@ -3874,6 +3982,25 @@ navigator.permissions.query = (parameters) => (
                     logger.debug(f"[FUNNEL/{runner_name}] Fallback {fallback} failed: {e}")
 
         if not product_url:
+            # [SEED: 2399] Sitemap product enumeration - platform-agnostic last
+            # resort. Reuses the proven email_discovery sitemap pattern; yields a
+            # REAL PDP URL so the existing ATC Tier-A form logic can walk it,
+            # instead of ending on a 404.
+            try:
+                from ..shared.email_discovery import parse_sitemap_for_products
+                _prods = parse_sitemap_for_products(landing_url)
+                if _prods:
+                    logger.info(
+                        f"[FUNNEL/{runner_name}] Sitemap yielded {len(_prods)} "
+                        f"product URL(s); using first: {_prods[0]}"
+                    )
+                    product_url = _prods[0]
+            except Exception as e:
+                logger.debug(
+                    f"[FUNNEL/{runner_name}] sitemap product enum skipped: {e}"
+                )
+
+        if not product_url:
             logger.warning(f"[FUNNEL/{runner_name}] No product found. Ending at landing.")
             merged_log["requests"] = all_requests
             return merged_log
@@ -4209,7 +4336,9 @@ navigator.permissions.query = (parameters) => (
         _cen = merged_log["pixel_census"]
         if _cen.get("primary_pixel_id") and not merged_log.get("detected_pixel_id"):
             merged_log["detected_pixel_id"] = _cen["primary_pixel_id"]
-        merged_log["pixel_validations"] = _cen.get("all_validations") or merged_log.get("pixel_validations")
+        merged_log["pixel_validations"] = (
+            _cen.get("all_validations") or merged_log.get("pixel_validations") or []
+        )
 
         merged_log["worker_harvest"] = pf.harvest_workers(page)
         if merged_log["worker_harvest"]:
@@ -4244,6 +4373,97 @@ navigator.permissions.query = (parameters) => (
                     f"events={merged_log.get('fbq_events_observed')}, "
                     f"steps={len(merged_log.get('funnel_steps', []))}")
         return merged_log
+
+    def _union_engine_evidence(self, strong, weak):
+        """Never discard the other engine's findings. Union, do not replace."""
+        if not strong or not weak:
+            return strong
+        for k in ("meta_tr_events", "fbq_raw_calls", "blocked_requests",
+                  "request_attempts", "capi_events", "boundary_evidence",
+                  "checkout_blockers", "consent_events", "meta_observations_by_step",
+                  "requests", "fbq_events_with_event_id", "frame_harvest",
+                  "worker_harvest", "basket_state", "fulfilment_steps",
+                  "pixel_validations"):
+            # [SEED: 2399] setdefault returns an EXISTING None, not [].
+            # Iterating it raised TypeError: 'NoneType' object is not iterable.
+            a = strong.get(k)
+            if not isinstance(a, list):
+                a = []
+                strong[k] = a
+            seen = {json.dumps(x, sort_keys=True, default=str) for x in a if isinstance(x, (dict, list))}
+            for x in (weak.get(k) or []):
+                s = json.dumps(x, sort_keys=True, default=str)
+                if s not in seen:
+                    a.append(x); seen.add(s)
+
+        ids = {e["pixel_id"]: e for e in (strong.get("detected_pixel_ids") or [])}
+        for e in (weak.get("detected_pixel_ids") or []):
+            t = ids.setdefault(e["pixel_id"], {"pixel_id": e["pixel_id"], "sources": [], "hits": 0})
+            for sc in (e.get("sources") or []):
+                if sc not in t["sources"]:
+                    t["sources"].append(sc)
+            t["hits"] = max(t.get("hits", 0), e.get("hits", 0))
+        strong["detected_pixel_ids"] = list(ids.values())
+
+        for k in ("tealium_pixels", "payment_stage", "operator_session",
+                  "meta_fb_observations", "gtm_id", "tracking_diagnostics",
+                  "funnel_steps", "fulfilment_result", "checkout_snapshot",
+                  "guest_recon", "guest_attempts", "consent_result",
+                  "session_fingerprint", "fbq_call_types", "pixel_census"):
+            if not strong.get(k) and weak.get(k):
+                strong[k] = weak[k]
+
+        # [SEED: 2399] gtag_ids hold strings; dedupe order-preserving.
+        _gt = list(dict.fromkeys((strong.get("gtag_ids") or []) + (weak.get("gtag_ids") or [])))
+        if _gt:
+            strong["gtag_ids"] = _gt
+
+        # [SEED: 2399] fbq_events_observed also holds strings; same dedupe rule.
+        _ev = list(dict.fromkeys((strong.get("fbq_events_observed") or []) + (weak.get("fbq_events_observed") or [])))
+        if _ev:
+            strong["fbq_events_observed"] = _ev
+
+        for k in ("meta_config_seen", "meta_fbevents_loaded", "pixel_fired",
+                  "has_event_data", "has_add_to_cart", "has_initiate_checkout",
+                  "has_purchase_event", "has_shared_event_id", "has_unhashed_pii",
+                  "synthetic_fbq_generated", "step_budget_exhausted"):
+            strong[k] = bool(strong.get(k)) or bool(weak.get(k))
+
+        if not strong.get("detected_pixel_id") and weak.get("detected_pixel_id"):
+            strong["detected_pixel_id"] = weak["detected_pixel_id"]
+            strong["pixel_id_source"] = weak.get("pixel_id_source")
+
+        # [SEED: 2399] Verified basket adds are cumulative proof; never reduce.
+        strong["items_added_verified"] = max(
+            int(strong.get("items_added_verified") or 0),
+            int(weak.get("items_added_verified") or 0),
+        )
+
+        # [SEED: 2399] per_pixel: union events/event_ids/sources, OR the flags.
+        # Structure mirrors _attribute_events_per_pixel.
+        _pp = {}
+        for _src in (strong.get("per_pixel") or {}, weak.get("per_pixel") or {}):
+            for _pid, _rec in _src.items():
+                if not isinstance(_rec, dict):
+                    continue
+                _t = _pp.setdefault(_pid, {
+                    "pixel_id": _rec.get("pixel_id", _pid),
+                    "events": [], "event_ids": [], "sources": [],
+                    "has_add_to_cart": False, "has_initiate_checkout": False,
+                    "has_purchase_event": False, "has_unhashed_pii": False,
+                })
+                for _lk in ("events", "event_ids", "sources"):
+                    for _v in (_rec.get(_lk) or []):
+                        if _v not in _t[_lk]:
+                            _t[_lk].append(_v)
+                for _bk in ("has_add_to_cart", "has_initiate_checkout",
+                            "has_purchase_event", "has_unhashed_pii"):
+                    _t[_bk] = bool(_t[_bk]) or bool(_rec.get(_bk))
+        if _pp:
+            strong["per_pixel"] = _pp
+
+        return strong
+
 
     def probe_funnel(self, landing_url: str) -> dict:
         """Multi-page funnel audit with post-funnel Meta validation."""
@@ -4283,7 +4503,7 @@ navigator.permissions.query = (parameters) => (
                     logger.info("[FUNNEL] Camoufox yielded no pixel. Trying Ghost, preserving Camoufox evidence.")
                     result = None
             except Exception as e:
-                logger.warning(f"[FUNNEL] Camoufox funnel failed: {e}")
+                logger.warning(f"[FUNNEL] Camoufox funnel failed: {e}", exc_info=True)
 
         if result is None:
             if not sync_playwright:
@@ -4334,49 +4554,6 @@ navigator.permissions.query = (parameters) => (
                     context.close()
                     browser.close()
 
-        def _union_engine_evidence(strong, weak):
-            """Never discard the other engine's findings. Union, do not replace."""
-            if not strong or not weak:
-                return strong
-            for k in ("meta_tr_events", "fbq_raw_calls", "blocked_requests",
-                      "request_attempts", "capi_events", "boundary_evidence",
-                      "checkout_blockers", "consent_events", "meta_observations_by_step",
-                      "requests"):
-                a = strong.setdefault(k, [])
-                seen = {json.dumps(x, sort_keys=True, default=str) for x in a if isinstance(x, (dict, list))}
-                for x in (weak.get(k) or []):
-                    s = json.dumps(x, sort_keys=True, default=str)
-                    if s not in seen:
-                        a.append(x); seen.add(s)
-
-            ids = {e["pixel_id"]: e for e in (strong.get("detected_pixel_ids") or [])}
-            for e in (weak.get("detected_pixel_ids") or []):
-                t = ids.setdefault(e["pixel_id"], {"pixel_id": e["pixel_id"], "sources": [], "hits": 0})
-                for sc in (e.get("sources") or []):
-                    if sc not in t["sources"]:
-                        t["sources"].append(sc)
-                t["hits"] = max(t.get("hits", 0), e.get("hits", 0))
-            strong["detected_pixel_ids"] = list(ids.values())
-
-            for k in ("tealium_pixels", "payment_stage", "operator_session",
-                      "meta_fb_observations", "gtm_id", "tracking_diagnostics"):
-                if not strong.get(k) and weak.get(k):
-                    strong[k] = weak[k]
-
-            # [SEED: 2399] gtag_ids hold strings; dedupe order-preserving.
-            _gt = list(dict.fromkeys((strong.get("gtag_ids") or []) + (weak.get("gtag_ids") or [])))
-            if _gt:
-                strong["gtag_ids"] = _gt
-
-            for k in ("meta_config_seen", "meta_fbevents_loaded", "pixel_fired"):
-                strong[k] = bool(strong.get(k)) or bool(weak.get(k))
-
-            if not strong.get("detected_pixel_id") and weak.get("detected_pixel_id"):
-                strong["detected_pixel_id"] = weak["detected_pixel_id"]
-                strong["pixel_id_source"] = weak.get("pixel_id_source")
-
-            return strong
-
         def _evidence_score(r):
             if not r:
                 return -1
@@ -4406,11 +4583,11 @@ navigator.permissions.query = (parameters) => (
             logger.info("[FUNNEL] Camoufox run carried stronger evidence. Using it.")
             result = camoufox_result
 
-        result = _union_engine_evidence(result, camoufox_result if result is not camoufox_result else None)
+        result = self._union_engine_evidence(result, camoufox_result if result is not camoufox_result else None)
         if result is not None and camoufox_result is not None and result is not camoufox_result:
-            result = _union_engine_evidence(result, camoufox_result)
+            result = self._union_engine_evidence(result, camoufox_result)
         if result is not None and _other_session is not None and _other_session is not result:
-            result = _union_engine_evidence(result, _other_session)
+            result = self._union_engine_evidence(result, _other_session)
 
         if result and result.get("detected_pixel_id"):
             pid = result["detected_pixel_id"]
@@ -4565,7 +4742,7 @@ navigator.permissions.query = (parameters) => (
                     # Union evidence: Keep static pixel proof, ADD funnel dynamics
                     final_log = self._union_engine_evidence(final_log, funnel_res)
                 except Exception as fe:
-                    logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.")
+                    logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.", exc_info=True)
             return self._finalize_evidence(final_log, referer_url=url)
 
         # --- TIER 1: Static GTM Resolver (early, before browser engines) ---
@@ -4599,7 +4776,7 @@ navigator.permissions.query = (parameters) => (
                                     # Union evidence: Keep static pixel proof, ADD funnel dynamics
                                     final_log = self._union_engine_evidence(final_log, funnel_res)
                                 except Exception as fe:
-                                    logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.")
+                                    logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.", exc_info=True)
                             return self._finalize_evidence(final_log, referer_url=url)
             except Exception as e:
                 logger.debug(f"[SWARM] Early GTM check failed: {e}")
@@ -4624,7 +4801,7 @@ navigator.permissions.query = (parameters) => (
                             # Union evidence: Keep static pixel proof, ADD funnel dynamics
                             final_log = self._union_engine_evidence(final_log, funnel_res)
                         except Exception as fe:
-                            logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.")
+                            logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.", exc_info=True)
                     return self._finalize_evidence(final_log, referer_url=url)
                 elif iw_log.get("blocked_status"):
                     logger.warning(f"[SWARM] invisible_playwright blocked ({iw_log['blocked_status']}). Falling back.")
@@ -4651,7 +4828,7 @@ navigator.permissions.query = (parameters) => (
                         # Union evidence: Keep static pixel proof, ADD funnel dynamics
                         final_log = self._union_engine_evidence(final_log, funnel_res)
                     except Exception as fe:
-                        logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.")
+                        logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.", exc_info=True)
                 return self._finalize_evidence(final_log, referer_url=url)
             elif cf_log.get("blocked_status"):
                 logger.warning(f"[SWARM] Camoufox Blocked. Falling back to Ghost Protocol.")
@@ -4690,7 +4867,7 @@ navigator.permissions.query = (parameters) => (
                         # Union evidence: Keep static pixel proof, ADD funnel dynamics
                         final_log = self._union_engine_evidence(final_log, funnel_res)
                     except Exception as fe:
-                        logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.")
+                        logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.", exc_info=True)
                 return self._finalize_evidence(final_log, referer_url=url)
 
             if ghost_log.get("gtm_id"):
@@ -4732,7 +4909,7 @@ navigator.permissions.query = (parameters) => (
                             # Union evidence: Keep static pixel proof, ADD funnel dynamics
                             final_log = self._union_engine_evidence(final_log, funnel_res)
                         except Exception as fe:
-                            logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.")
+                            logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.", exc_info=True)
                     return self._finalize_evidence(final_log, referer_url=url)
             except Exception as e:
                 logger.debug(f"[SWARM] Universal asset sweep failed: {e}")
@@ -4758,7 +4935,7 @@ navigator.permissions.query = (parameters) => (
                     # Union evidence: Keep static pixel proof, ADD funnel dynamics
                     final_log = self._union_engine_evidence(final_log, funnel_res)
                 except Exception as fe:
-                    logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.")
+                    logger.warning(f"[SWARM] Funnel escalation failed: {fe}. Proceeding with static evidence.", exc_info=True)
             return self._finalize_evidence(final_log, referer_url=url)
 
         # --- TIER 6: Funnel escalation for e-commerce targets ---
@@ -4877,7 +5054,7 @@ navigator.permissions.query = (parameters) => (
                         )
                     return self._finalize_evidence(final_log, referer_url=url)
             except Exception as e:
-                logger.warning(f"[SWARM] Funnel escalation failed: {e}")
+                logger.warning(f"[SWARM] Funnel escalation failed: {e}", exc_info=True)
 
         final_log["blocked_status"] = "ALL_VECTORS_FAILED"
         logger.error(f"[SWARM] Critical Failure: No Pixel ID found.")
@@ -4935,7 +5112,14 @@ navigator.permissions.query = (parameters) => (
             from ..shared.waf_bypass import stealth_fetch
             _html = stealth_fetch(url, max_retries=2)
             if _html is None:
-                raise RuntimeError("ECOMM transport unavailable (all stealth layers failed): " + url)
+                # [SEED: 2399] Transport failure is not proof of non-commerce.
+                # Every probe below (/cart, /basket, products.json, wc/store,
+                # basket-api, store-level headers) issues its OWN Tor-routed
+                # request and does not need this HTML. Raising here aborted
+                # all of them and returned False with no evidence logged.
+                logger.info(f"[ECOMM] stealth_fetch unavailable on {url}; "
+                            f"continuing with independent endpoint probes")
+                _html = ""
 
             # [P0-1] stealth_fetch returns text only, which discarded the platform
             # fingerprints this detector depends on. Recover the REAL response.

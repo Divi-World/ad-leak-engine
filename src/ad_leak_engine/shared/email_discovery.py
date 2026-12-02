@@ -346,6 +346,64 @@ def parse_sitemap_for_contacts(landing_url: str) -> list[str]:
             
     return contact_urls[:5] # Limit further
 
+
+def parse_sitemap_for_products(landing_url: str, limit: int = 8) -> list[str]:
+    """[SEED: 2399] Enumerate product URLs from sitemap.
+
+    Mirrors parse_sitemap_for_contacts exactly (_fast_http_fetch + ET + sm
+    namespace + .//sm:loc + keyword filter + slice). Two additions are general
+    correctness, not site-specific guesses:
+      - handles <sitemapindex> by recursing one level into child sitemaps
+        (the contacts parser silently returns [] on an index);
+      - filters against the SAME vocabulary the funnel already uses in
+        _find_product_link / _discover_product_candidates, so no new platform
+        URL shape is invented here.
+    """
+    if not landing_url:
+        return []
+    parsed = urlparse(landing_url)
+    if not parsed.scheme or not parsed.netloc:
+        return []
+
+    base_domain = f"{parsed.scheme}://{parsed.netloc}"
+    PRODUCT_MARKERS = ("/product/", "/products/", "/item/", "/p/", "/pd/", "/dp/")
+    out, seen = [], set()
+    ns = {"sm": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+
+    def _harvest(sm_url: str, depth: int):
+        if depth > 1 or len(out) >= limit:
+            return
+        status, content = _fast_http_fetch(sm_url)
+        if status != 200 or not content:
+            return
+        low = content.lower()
+        try:
+            root = ET.fromstring(content)
+        except Exception as e:
+            logger.debug(f"Product sitemap parse failed {sm_url}: {e}")
+            return
+
+        if "<sitemapindex" in low:
+            for loc in root.findall(".//sm:sitemap/sm:loc", ns):
+                if loc.text:
+                    _harvest(loc.text.strip(), depth + 1)
+            return
+
+        if "<urlset" in low:
+            for loc in root.findall(".//sm:loc", ns):
+                if not loc.text:
+                    continue
+                u = loc.text.strip()
+                if any(m in u.lower() for m in PRODUCT_MARKERS) and u not in seen:
+                    seen.add(u)
+                    out.append(u)
+                    if len(out) >= limit:
+                        return
+
+    _harvest(base_domain + "/sitemap.xml", 0)
+    return out[:limit]
+
+
 def discover_emails_aggressively(landing_url: str, initial_html: str | None = None) -> list[str]:
     """
     Main Entry Point for Phase 5.1 (Optimized).

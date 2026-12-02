@@ -53,6 +53,7 @@ _SENSITIVE_QUERY_KEYS = {
     "url",
     "dl",
     "rl",
+    "queueittoken",
 }
 
 
