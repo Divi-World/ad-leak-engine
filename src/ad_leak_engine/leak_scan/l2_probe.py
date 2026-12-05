@@ -33,10 +33,10 @@ import time
 import random
 import json
 from urllib.parse import urlparse, urljoin
-from src.ad_leak_engine.utils.managed_tor import ManagedTorDaemon
-from src.ad_leak_engine.utils.data_extractor import UniversalDataExtractor
+from ..utils.managed_tor import ManagedTorDaemon
+from ..utils.data_extractor import UniversalDataExtractor
 import hashlib
-from src.ad_leak_engine.leak_scan import pixel_forensics as pf
+from . import pixel_forensics as pf
 from pathlib import Path
 import os
 from ..shared.constants import SEED_NUMBER
@@ -46,7 +46,7 @@ logger = logging.getLogger("ad_leak_engine.leak_scan.l2_probe")  # child of engi
 
 # [RW-4] lazy intent import (try/except: if import fails, empty fallback, no crash)
 try:
-    from src.ad_leak_engine.shared.intent import (
+    from ..shared.intent import (
         NON_ECOMMERCE_INTENTS, EXPECTED_EVENTS,
     )
 except Exception:
@@ -3586,7 +3586,7 @@ navigator.permissions.query = (parameters) => (
         # [RW-6] produce intent from page so RW-4 consumer activates
         if not merged_log.get("intent") and not merged_log.get("classified_intent"):
             try:
-                from src.ad_leak_engine.shared.intent import classify_intent_from_page
+                from ..shared.intent import classify_intent_from_page
                 _ir = classify_intent_from_page(page)
                 if isinstance(_ir, dict):
                     merged_log["intent"] = _ir.get("primary") or ""
@@ -4281,7 +4281,7 @@ navigator.permissions.query = (parameters) => (
         # [RW-6] produce intent from page so RW-4 consumer activates
         if not merged_log.get("intent") and not merged_log.get("classified_intent"):
             try:
-                from src.ad_leak_engine.shared.intent import classify_intent_from_page
+                from ..shared.intent import classify_intent_from_page
                 _ir = classify_intent_from_page(page)
                 if isinstance(_ir, dict):
                     merged_log["intent"] = _ir.get("primary") or ""

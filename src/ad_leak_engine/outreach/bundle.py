@@ -57,6 +57,16 @@ _SENSITIVE_QUERY_KEYS = {
 }
 
 
+# [SEED: 2399] Checkout session tokens live in URL PATH segments, which
+# query-key redaction cannot reach. Both SFCC dashed-UUID and Shopify
+# opaque-token forms are live identifiers and must never reach a client.
+_PATH_TOKEN_RE = re.compile(
+    r"(?i)(/checkouts?/(?:cn/)?)"
+    r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    r"|[A-Za-z0-9]{20,})"
+)
+
+
 def _redact_url(url: str) -> str:
     if not url:
         return ""
@@ -73,6 +83,7 @@ def _redact_url(url: str) -> str:
 
         redacted_query = urlencode(query)
         path = parsed.path
+        path = _PATH_TOKEN_RE.sub(r"\1[checkout-redacted]", path)
 
         if len(path) > 160:
             path = path[:160] + "..."
@@ -105,6 +116,17 @@ def _redact_text(text: str) -> str:
     return s[:500]
 
 
+# [SEED: 2399] Platform identifiers are not PII. Phone-style redaction must
+# never rewrite them: pixel IDs feed all five fix generators and the census
+# join (v.pixel_id == p.pixel_id) in teardown.md.j2. Keys already pass through
+# plain; exempting the values makes keys and values agree.
+_IDENTIFIER_KEYS = {
+    "pixel_id", "detected_pixel_id", "primary_pixel_id", "id",
+    "gtag_ids", "gtm_id", "ad_id", "page_id", "variant_id", "product_id",
+    "event_id", "event_ids", "container_id", "account_id", "act_id",
+}
+
+
 def _deep_redact(obj, depth=0):
     """Recursively scrub URLs, Tokens, PII, and Raw Bodies from Evidence."""
     if depth > 5: return "[depth_limit]"
@@ -119,6 +141,15 @@ def _deep_redact(obj, depth=0):
                 continue
             
             # RECURSE VALUES
+            if lk in _IDENTIFIER_KEYS:
+                if isinstance(v, list):
+                    clean[k] = [x if isinstance(x, (str, int))
+                                else _deep_redact(x, depth+1) for x in v]
+                elif isinstance(v, dict):
+                    clean[k] = _deep_redact(v, depth+1)
+                else:
+                    clean[k] = v
+                continue
             clean[k] = _deep_redact(v, depth+1)
         return clean
         
