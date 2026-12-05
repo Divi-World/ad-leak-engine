@@ -59,6 +59,13 @@ class Page(BaseModel):
     actual_monthly_spend: float | None = None
     actual_cpa: float | None = None
 
+    # [SEED: 2399] Platform attribution. bundle.py reads these via getattr;
+    # without declarations they resolved to None in every evidence.json.
+    # Defaults preserve every existing Page(...) constructor call.
+    platform: str | None = None
+    confidence: float | None = None
+    platform_evidence: list = Field(default_factory=list)
+
     @property
     def active_ads(self) -> list[RawAd]:
         return [ad for ad in self.ads if ad.status == "ACTIVE"]

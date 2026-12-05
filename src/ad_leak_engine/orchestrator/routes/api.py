@@ -535,7 +535,7 @@ BIG_BRAND_BLACKLIST = [
     "shopee", "lazada", "mercadolibre", "rakuten", "allegro", "ozon",
     "play.google.com", "apps.apple.com", "itunes.apple.com", "microsoft.com/store",
     "steampowered.com", "epicgames.com", "roblox.com", "appstore", "google.com/store"
-    "sainsburys", "argos", "tu", "tuclothing",
+    "sainsburys", "argos", "tu", "tuclothing", "boots",
 ]
 
 NICHE_TAXONOMY = {
@@ -690,7 +690,7 @@ def is_big_brand_domain(url_or_name: str) -> bool:
             "booking", "expedia", "airbnb", "uber", "lyft",
             "spotify", "soundcloud", "discord", "slack", "zoom",
             "salesforce", "oracle", "ibm", "hp", "dell", "lenovo",
-            "sainsburys", "argos", "tuclothing", "tesco", "asda", "morrisons",
+            "sainsburys", "argos", "tuclothing", "boots", "tesco", "asda", "morrisons",
             "johnlewis", "waitrose", "superdry", "reiss",
             "allsaints", "riverisland", "monsoon", "newlook", "dorothyperkins", "schuh", 
             "flatshop", "peacocks", "bonprix", "esprit", "topshop", "topman", "burton",
@@ -1420,6 +1420,9 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
                         logger.error(f"Fix generation failed for leak {leak.id}: {e}")
                         pass
 
+                page.platform = platform
+                page.confidence = conf
+                page.platform_evidence = platform_evidence
                 pack = builder.build(page, leaks, fixes)
 
                 results.append({
@@ -1827,6 +1830,9 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
                 page.raw = page.raw or {}
                 page.raw["competitor_data"] = competitor_data
 
+            page.platform = platform
+            page.confidence = conf
+            page.platform_evidence = platform_evidence
             pack = builder.build(page, leaks, fixes, financial_data=financial_data)
 
             try:
