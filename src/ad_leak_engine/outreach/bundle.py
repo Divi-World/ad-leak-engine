@@ -357,6 +357,7 @@ class OutreachBuilder(AbstractOutreachBuilder):
             "audit": _sanitized_audit, # <--- USE SANITIZED AUDIT HERE
             "leaks": [
                 {
+                    "id": getattr(leak, "id", None),
                     "tier": getattr(leak, "tier", None),
                     "signal": getattr(leak, "signal", None),
                     "severity": getattr(leak, "severity", None),
@@ -367,6 +368,8 @@ class OutreachBuilder(AbstractOutreachBuilder):
             ],
             "fixes": [
                 {
+                    "id": getattr(fix, "id", None),
+                    "leak_id": getattr(fix, "leak_id", None),
                     "platform": getattr(fix, "platform", None),
                     "language": getattr(fix, "language", None),
                     "location": getattr(fix, "location", None),
