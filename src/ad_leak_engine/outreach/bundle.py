@@ -619,6 +619,29 @@ class OutreachBuilder(AbstractOutreachBuilder):
                                audit=_audit, financial_data=financial_data)
 
     def _estimate_recovery(self, page: Page, leaks: list[Leak], financial_data: dict | None = None) -> str:
+        # [SEED: 2399] Cannot quantify recovery from unmeasured telemetry.
+        # Without this gate a WAF-blocked scan prices its own blind spot.
+        if (getattr(page, 'raw', None) or {}).get('_telemetry_failed'):
+            _has_pixel = any(
+                (getattr(_l, 'evidence', None) or {}).get('detected_pixel_id')
+                or (getattr(_l, 'evidence', None) or {}).get('detected_pixel_ids')
+                for _l in leaks
+            )
+            if not _has_pixel:
+                return "unquantified — telemetry blocked by site security"
+
+        # [SEED: 2399] Telemetry can succeed yet capture nothing (WAF interstitial).
+        # Resolve flat or nested network_log exactly as api.py does.
+        _raw = getattr(page, 'raw', None) or {}
+        _nl = _raw.get('network_log') if isinstance(_raw.get('network_log'), dict) else _raw
+        _no_pixel = not (_nl.get('detected_pixel_id')
+                         or (_nl.get('pixel_census') or {}).get('total_ids'))
+        _no_items = not (_nl.get('items_added_verified') or 0)
+        _blocked = bool(_nl.get('blocked_status'))
+        _telemetry_empty = _no_pixel and _no_items and _blocked
+        if _telemetry_empty:
+            return "unquantified — no telemetry evidence captured"
+
         # [SEED: 2399] HARD FINANCIAL DATA (Graph API Insights)
         if financial_data and financial_data.get("actual_spend"):
             spend = financial_data["actual_spend"]

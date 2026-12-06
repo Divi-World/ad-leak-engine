@@ -1046,29 +1046,21 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
                 _fail_job(job_id, Exception(err_msg), stage="content_gate")
                 raise Exception(err_msg)
 
-            # --- CONSTRUCT SYNTHETIC AD ---
-            from ...shared.schemas import RawAd
-            fake_ad = RawAd(
-                id=f"direct-{uuid.uuid4().hex[:8]}",
-                page_id=target_pid,
-                page_name=target_name,
-                landing_url=target_landing,
-                media_type="IMAGE",
-                ad_body="",
-                start_date=datetime.now(timezone.utc).isoformat(),
-                end_time=None,
-                estimated_spend_usd=0.0
-            )
-
-            by_page = {target_pid: [fake_ad]}
-            ads = [fake_ad]
+            # [SEED: 2399] Direct mode has no observed ad account. A synthetic
+            # RawAd previously drove L1 creative detectors, fabricating
+            # no_ab_variation / no_video_creative / missing_cta /
+            # retargeting_gap_not_observed from media_type="IMAGE" and an empty
+            # body. L1CreativeScanner.scan already returns [] on an empty ad
+            # list, so we pass no ads and report only measured telemetry.
+            by_page = {target_pid: []}
+            ads = []
 
             # --- PROCESSING LOOP ---
             for page_id_iter, page_ads in by_page.items():
                 if processed >= limit: break
 
-                page_name = page_ads[0].page_name
-                landing = next((a.landing_url for a in page_ads if a.landing_url), None)
+                page_name = page_ads[0].page_name if page_ads else target_name
+                landing = next((a.landing_url for a in page_ads if a.landing_url), None) or target_landing
 
                 page = Page(id=page_id_iter, name=page_name, url=landing, ads=page_ads, first_seen=datetime.now(timezone.utc))
                 _write_status(job_id, {"status": "running", "progress": 35, "stage": f"Auditing {page_name}: L1 Creative Scan"})
@@ -1220,6 +1212,10 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
                         # Fallback: Ensure page.raw exists so scanners don't crash, even if empty
                         if not hasattr(page, 'raw') or not page.raw:
                             page.raw = {"html": html} if html else {}
+                        # [SEED: 2399] Mark the failure so recovery cannot price
+                        # findings that were never measured.
+                        page.raw["_telemetry_failed"] = True
+                        page.raw["_telemetry_error"] = str(e)[:500]
 
                 # [SEED: 2399] CROSS-SIGNAL PLATFORM UPGRADE (PIXEL + THEME EVIDENCE)
                 # If the L2 telemetry layer discovered a live Meta Pixel ID, that is
