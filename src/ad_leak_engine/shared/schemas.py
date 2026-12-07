@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+from uuid import uuid4
 from datetime import datetime, timezone
 from typing import Literal
 
@@ -13,7 +14,10 @@ def _utcnow() -> datetime:
 
 
 def _short_id(prefix: str = "") -> str:
-    seed = f"{prefix}{datetime.now(timezone.utc).isoformat()}"
+    # [SEED: 2399] Clock-resolution collision fix: consecutive datetime.now()
+    # calls return identical isoformat strings, so rapid Leak construction
+    # produced duplicate ids and collapsed leak_map. uuid4 guarantees entropy.
+    seed = f"{prefix}{uuid4().hex}"
     return hashlib.md5(seed.encode()).hexdigest()[:12]
 
 
