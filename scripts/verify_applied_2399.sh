@@ -287,7 +287,7 @@ check_bash V22 "NICHE_TAXONOMY contains fashion_apparel / fitness_gym / health_w
 # V23 — No raw sensitive tokens in client-facing teardown markdown
 # ------------------------------------------------------------------
 check_bash V23 "No login_challenge/set_cookie val/NRBR/auid/gdid/checkout UUID in output teardown.md" \
-'! grep -RnE "login_challenge=[^[%*]|set_cookie\\?val=|NRBR-[^[%*]|auid=[^[%*]|gdid=[^[%*]|checkout/[0-9a-f-]{36}" output --include=teardown.md'
+'! grep -RnE "login_challenge=[^[%*]|set_cookie\?val=[^[%*]|NRBR-[^[%*]|auid=[^[%*]|gdid=[^[%*]|checkout/[0-9a-f-]{36}" output --include=teardown.md'
 
 # ------------------------------------------------------------------
 # V24 — Machine-readable evidence artifacts exist

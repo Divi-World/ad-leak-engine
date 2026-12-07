@@ -32,6 +32,8 @@ def filter_competitors(
     else:
         intent = prospect_intent or "unknown"
 
+    from ..orchestrator.routes.api import is_big_brand_domain
+
     kept = []
     filtered = []
     reasons = []
@@ -55,6 +57,17 @@ def filter_competitors(
             name = str(c)
 
         low = name.lower()
+
+        # [SEED: 2399][P5] Big-brand / marketplace advertisers are not comparable
+        # SMB benchmarks (observed in production: Alibaba.com, Amazon.ca).
+        _cand = [name]
+        if isinstance(c, dict):
+            _cand.append(str(c.get("page_id") or ""))
+            _cand.extend(str(u) for u in (c.get("sample_landing_urls") or []))
+        if any(is_big_brand_domain(v) for v in _cand if v):
+            filtered.append(c)
+            reasons.append(f"Filtered big-brand/marketplace competitor (non-comparable for SMB): {name}")
+            continue
 
         if intent in NON_ECOMMERCE_GENERIC_RISK_INTENTS and any(term in low for term in GENERIC_LOW_VALUE_COMPETITOR_TERMS):
             filtered.append(c)

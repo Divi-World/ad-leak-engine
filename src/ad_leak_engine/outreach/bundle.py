@@ -110,7 +110,18 @@ def _redact_text(text: str) -> str:
 
     s = str(text)
     s = _EMAIL_RE.sub("[email-redacted]", s)
-    s = _PHONE_RE.sub("[phone-redacted]", s)
+    def _phone_sub(m):
+        tok = m.group(0)
+        digits = re.sub(r"\D", "", tok)
+        # [SEED: 2399][U1a] 15-16 digit platform identifiers (Meta pixel IDs) are
+        # not phone numbers; they feed the census join and every fix generator.
+        if len(digits) >= 15 and tok == digits:
+            ctx = s[max(0, m.start() - 40):m.start()].lower()
+            if re.search(r"pixel|\bid\b|_id", ctx):
+                return tok
+        return "[phone-redacted]"
+
+    s = _PHONE_RE.sub(_phone_sub, s)
     s = _TOKEN_RE.sub(lambda m: f"{m.group(1)}=[redacted]", s)
 
     return s[:500]

@@ -16,7 +16,7 @@ from ...leak_scan.l2_tracking import L2TrackingScanner
 from ...leak_scan.l3_scanner import L3SiteScanner
 from ...platform_fingerprint.detector import PlatformDetector
 from ...fix_forge.forge import FixForge
-from ...outreach.bundle import OutreachBuilder
+from ...outreach.bundle import OutreachBuilder, _redact_url
 from ...persistence.db import init_db
 from ...persistence.repository import AdRepository
 from ...shared.schemas import Page
@@ -1873,7 +1873,7 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
                 if discovered_social:
                     _contact_lines.append("- **Social media handles:**")
                     for s in discovered_social[:5]:
-                        _contact_lines.append(f"  - {s['platform'].title()}: {s['url']}")
+                        _contact_lines.append(f"  - {s['platform'].title()}: {_redact_url(s['url'])}")
 
                 _contact_lines.append(
                     f"- **Prospect intent:** {_intent_report.get('primary') or 'unknown'}"
