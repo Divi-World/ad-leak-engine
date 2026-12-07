@@ -26,13 +26,42 @@ def filter_competitors(
     prospect_domain: str,
     competitors: list[dict],
     country: str | None = None,
+    niche: str | None = None,
 ) -> tuple[list[dict], list[dict], list[str]]:
     if isinstance(prospect_intent, dict):
         intent = prospect_intent.get("primary") or "unknown"
     else:
         intent = prospect_intent or "unknown"
 
-    from ..orchestrator.routes.api import is_big_brand_domain
+    from ..orchestrator.routes.api import (
+        is_big_brand_domain, _EXPANSION_MAP, NICHE_TAXONOMY,
+    )
+
+    # [SEED: 2399][P5] Reuse the prospect STRICT SEMANTIC GUARD signal derivation.
+    _signals = []
+    _excluded = []
+    if niche:
+        _k_clean = str(niche).lower().strip()
+        _k_words = [w for w in _k_clean.split() if len(w) > 2]
+        _signals = list(_k_words)
+        _matched = False
+        if _k_clean in _EXPANSION_MAP:
+            _signals.extend(_EXPANSION_MAP[_k_clean]); _matched = True
+        else:
+            for _key, _vals in _EXPANSION_MAP.items():
+                if _key in _k_clean or _k_clean in _key:
+                    _signals.extend(_vals); _matched = True
+        if not _matched:
+            for _key, _vals in _EXPANSION_MAP.items():
+                if any(w in _vals for w in _k_words):
+                    _signals.extend(_vals)
+        _signals = list(set(_signals))
+        for _tk, _negs in NICHE_TAXONOMY.items():
+            if _tk == "default":
+                continue
+            if _k_clean in _tk or any(w in _tk for w in _k_words):
+                _excluded.extend(_negs)
+        _excluded = list(set(_excluded))
 
     kept = []
     filtered = []
@@ -64,10 +93,32 @@ def filter_competitors(
         if isinstance(c, dict):
             _cand.append(str(c.get("page_id") or ""))
             _cand.extend(str(u) for u in (c.get("sample_landing_urls") or []))
-        if any(is_big_brand_domain(v) for v in _cand if v):
+        _brand_hit = next((v for v in _cand if v and is_big_brand_domain(v)), None)
+        if _brand_hit is not None:
             filtered.append(c)
-            reasons.append(f"Filtered big-brand/marketplace competitor (non-comparable for SMB): {name}")
+            reasons.append(f"Filtered big-brand/marketplace competitor (non-comparable for SMB): {name} [matched: {_brand_hit}]")
             continue
+
+        # [SEED: 2399][P5] Niche relevance from the peer's own name / landing URLs / ad copy.
+        if _signals:
+            _corpus = low
+            if isinstance(c, dict):
+                _corpus += " " + " ".join(str(u) for u in (c.get("sample_landing_urls") or []))
+                for _ad in (c.get("ads_sample") or []):
+                    if isinstance(_ad, dict):
+                        _corpus += " " + str(_ad.get("body") or "") + " " + str(_ad.get("title") or "")
+                    else:
+                        _corpus += " " + str(getattr(_ad, "body", "") or "") + " " + str(getattr(_ad, "title", "") or "")
+            _corpus = _corpus.lower()
+            _neg_hit = next((x for x in _excluded if x in _corpus), None)
+            if _neg_hit:
+                filtered.append(c)
+                reasons.append(f"Filtered out-of-niche competitor for niche={niche}: {name} [exclusion: {_neg_hit}]")
+                continue
+            if not any(s in _corpus for s in _signals):
+                filtered.append(c)
+                reasons.append(f"Filtered out-of-niche competitor for niche={niche}: {name} [no niche signal]")
+                continue
 
         if intent in NON_ECOMMERCE_GENERIC_RISK_INTENTS and any(term in low for term in GENERIC_LOW_VALUE_COMPETITOR_TERMS):
             filtered.append(c)

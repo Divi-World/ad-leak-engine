@@ -559,6 +559,12 @@ NICHE_TAXONOMY = {
         "printer ink",
     ],
     "fashion_apparel": [
+        "beach resort",
+        "hotel",
+        "guest house",
+        "vacation rental",
+        "travel agency",
+        "tour operator",
         "real estate",
         "mortgage",
         "auto insurance",
@@ -695,6 +701,7 @@ def is_big_brand_domain(url_or_name: str) -> bool:
             "allsaints", "riverisland", "monsoon", "newlook", "dorothyperkins", "schuh", 
             "flatshop", "peacocks", "bonprix", "esprit", "topshop", "topman", "burton",
             "massimodutti",  
+            "skechers",
         }
         
         # Extract SLD: Get the part immediately before the TLD
@@ -709,7 +716,10 @@ def is_big_brand_domain(url_or_name: str) -> bool:
             else:
                 sld = parts[-2]
                 
-        return sld in ROOT_BRANDS
+        if sld:
+            return sld in ROOT_BRANDS
+        # [SEED: 2399][P5] Name-only input: exact brand root only (bounded).
+        return clean_host in ROOT_BRANDS
         
     except Exception:
         return False

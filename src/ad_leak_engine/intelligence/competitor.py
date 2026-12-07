@@ -165,7 +165,7 @@ class CompetitorIntelligence:
             [s for s in stats if s["page_id"] != prospect_page_id],
             key=lambda x: x["active_ad_count"],
             reverse=True,
-        )[:10]
+        )
 
         kept_competitors, filtered_competitors, relevance_reasons = filter_competitors(
             prospect_intent=intent,
@@ -173,6 +173,7 @@ class CompetitorIntelligence:
             prospect_domain=prospect_domain,
             competitors=raw_competitors,
             country=country,
+            niche=niche,
         )
 
         kept_competitors = kept_competitors[:3]
