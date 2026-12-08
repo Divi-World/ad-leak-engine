@@ -135,6 +135,7 @@ _IDENTIFIER_KEYS = {
     "pixel_id", "detected_pixel_id", "primary_pixel_id", "id",
     "gtag_ids", "gtm_id", "ad_id", "page_id", "variant_id", "product_id",
     "event_id", "event_ids", "container_id", "account_id", "act_id",
+    "detected_pixel_ids", "dormant_pixel_ids", "pixel_ids", "transmitting_pixel_ids",
 }
 
 

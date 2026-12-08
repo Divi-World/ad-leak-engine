@@ -99,6 +99,12 @@ def filter_competitors(
             reasons.append(f"Filtered big-brand/marketplace competitor (non-comparable for SMB): {name} [matched: {_brand_hit}]")
             continue
 
+        # [SEED:2399][P5] Trade/B2B advertisers sell to a different buyer, not SMB consumers.
+        if "b2b" in low or "wholesale marketplace" in low or "supplier directory" in low:
+            filtered.append(c)
+            reasons.append(f"Filtered trade/B2B advertiser (different buyer, not a consumer peer): {name}")
+            continue
+
         # [SEED: 2399][P5] Niche relevance from the peer's own name / landing URLs / ad copy.
         if _signals:
             _corpus = low

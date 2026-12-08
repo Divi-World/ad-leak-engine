@@ -51,6 +51,111 @@ class CompetitorIntelligence:
             pass
         return []
 
+    @staticmethod
+    def _ad_field(ad, name, default=None):
+        if isinstance(ad, dict):
+            return ad.get(name, default)
+        return getattr(ad, name, default)
+
+    def _competitive_profile(self, ads: list) -> dict:
+        """[SEED:2399] Observation-only creative/longevity profile of observed ads."""
+        from collections import Counter
+        from datetime import datetime, timezone
+        import hashlib, re
+        now = datetime.now(timezone.utc)
+        runs, concepts = [], set()
+        hooks, ctas, dests = Counter(), Counter(), Counter()
+        video = proof = offer = 0
+        OFFER = r"%\s*off|\bsale\b|free (shipping|delivery)|\bbogo\b|discount|code:"
+        PROOF = r"review|testimonial|trustpilot|rated|verified|customers say"
+        for ad in ads or []:
+            body = str(self._ad_field(ad, "body") or "")
+            low = body.lower()
+            start = self._ad_field(ad, "start_date")
+            if isinstance(start, str):
+                try: start = datetime.fromisoformat(start.replace("Z", "+00:00"))
+                except Exception: start = None
+            if isinstance(start, datetime):
+                if start.tzinfo is None: start = start.replace(tzinfo=timezone.utc)
+                runs.append(max(0, (now - start).days))
+            norm = re.sub(r"\s+", " ", body.strip().lower())[:160]
+            if norm:
+                concepts.add(hashlib.sha256(norm.encode("utf-8")).hexdigest()[:12])
+            head = norm[:120]
+            if re.search(OFFER, head): hooks["offer-first"] += 1
+            elif "?" in head: hooks["question"] += 1
+            elif re.search(PROOF, head): hooks["testimonial/social-proof"] += 1
+            elif re.search(r"\d+%|\d{2,}", head): hooks["stat/number-led"] += 1
+            elif re.search(r"tired|struggling|stop |never again", head): hooks["problem-callout"] += 1
+            elif re.search(r"\bi (built|started|made)\b|our (founder|story)", head): hooks["founder/origin"] += 1
+            elif head: hooks["benefit/product-led"] += 1
+            if re.search(PROOF, low): proof += 1
+            if re.search(OFFER, low): offer += 1
+            if str(self._ad_field(ad, "media_type") or "").upper() == "VIDEO": video += 1
+            cta = str(self._ad_field(ad, "cta") or "").upper().replace(" ", "_")
+            if cta: ctas[cta] += 1
+            url = str(self._ad_field(ad, "landing_url") or "").lower()
+            if re.search(r"/products?/|/pr/|/p/|/pdp", url): dests["product page"] += 1
+            elif re.search(r"/collections?/|/category|/c/|/shop", url): dests["collection/category"] += 1
+            elif url: dests["homepage/other"] += 1
+        n = len(ads or [])
+        bof = sum(v for k, v in ctas.items() if any(t in k for t in ("SHOP", "ORDER", "BUY")))
+        tof = sum(v for k, v in ctas.items() if "LEARN" in k)
+        return {
+            "ads_observed": n,
+            "distinct_concepts": len(concepts),
+            "run_days_max": max(runs) if runs else None,
+            "run_days_median": sorted(runs)[len(runs) // 2] if runs else None,
+            "longevity_tiers": {
+                "testing_under_14d": sum(1 for d in runs if d < 14),
+                "proven_30_59d": sum(1 for d in runs if 30 <= d < 60),
+                "winner_60d_plus": sum(1 for d in runs if d >= 60),
+            },
+            "dominant_hook": hooks.most_common(1)[0][0] if hooks else None,
+            "hook_mix": dict(hooks),
+            "video_share_pct": round(100 * video / n) if n else None,
+            "social_proof_ads": proof,
+            "offer_ads": offer,
+            "cta_mix": dict(ctas),
+            "funnel_bias": ("bottom-funnel" if bof > tof else "top-funnel" if tof > bof else "balanced") if (bof or tof) else None,
+            "destination_mix": dict(dests),
+        }
+
+    def _edge_deltas(self, prospect: dict, peers: list) -> list:
+        """[SEED:2399] What comparable peers do differently. Observation, not a performance claim."""
+        from collections import Counter
+        peers = [p for p in (peers or []) if p]
+        out = []
+        if not peers:
+            return out
+        def majority(key):
+            vals = [p.get(key) for p in peers if p.get(key)]
+            return Counter(vals).most_common(1)[0][0] if vals else None
+        def dom_dest(p):
+            d = p.get("destination_mix") or {}
+            return max(d, key=d.get) if d else None
+        ph, ch = prospect.get("dominant_hook"), majority("dominant_hook")
+        if ch and ph and ch != ph:
+            out.append(f"Peers lead with '{ch}' hooks; your sampled ads lead with '{ph}'.")
+        elif ch and not ph:
+            out.append(f"Peers lead with '{ch}' hooks; no hook signal observed in your sampled ads.")
+        pv = prospect.get("video_share_pct")
+        cvs = [p.get("video_share_pct") for p in peers if p.get("video_share_pct") is not None]
+        if cvs and pv is not None and (sum(cvs) / len(cvs)) - pv >= 25:
+            out.append(f"Peers run {round(sum(cvs)/len(cvs))}% video vs your {pv}% - format gap.")
+        pw = (prospect.get("longevity_tiers") or {}).get("winner_60d_plus", 0)
+        cw = sum((p.get("longevity_tiers") or {}).get("winner_60d_plus", 0) for p in peers)
+        if cw and not pw:
+            out.append(f"Peers have {cw} ad(s) running 60+ days (longevity proxy for a validated message); none observed in yours.")
+        if sum(p.get("social_proof_ads", 0) for p in peers) and not prospect.get("social_proof_ads", 0):
+            out.append("Peer ads carry social proof (reviews/ratings); none observed in yours.")
+        if sum(p.get("offer_ads", 0) for p in peers) and not prospect.get("offer_ads", 0):
+            out.append("Peer ads lead with a concrete offer; none observed in yours.")
+        pd, cd = dom_dest(prospect), Counter([dom_dest(p) for p in peers if dom_dest(p)]).most_common(1)
+        if pd and cd and cd[0][0] != pd:
+            out.append(f"Peers send traffic to '{cd[0][0]}'; you send it to '{pd}'.")
+        return out[:6]
+
     def _infer_creative_strategy(self, ads: list) -> str:
         """Analyzes ad bodies/media to guess strategy."""
         video_count = sum(1 for ad in ads if getattr(ad, "media_type", "") == "VIDEO")
@@ -140,6 +245,7 @@ class CompetitorIntelligence:
                 "spend_upper": round(e["spend_upper"], 2),
                 "sample_landing_urls": e["landing_urls"][:3],
                 "creative_strategy": self._infer_creative_strategy(e["ads_sample"]),
+                "profile": self._competitive_profile(e["ads_sample"]),
                 "ads_sample": e["ads_sample"],
             })
 
@@ -190,6 +296,7 @@ class CompetitorIntelligence:
             status = "no_relevant_competitors_in_observed_pool"
 
         prospect_strategy = self._infer_creative_strategy([a for a in ads if getattr(a, "page_id", None) == prospect_page_id])
+        prospect_profile = self._competitive_profile([a for a in ads if getattr(a, "page_id", None) == prospect_page_id])
         competitor_strategies = [
             self._infer_creative_strategy(c["ads_sample"])
             for c in kept_competitors
@@ -206,6 +313,8 @@ class CompetitorIntelligence:
             "status": status,
             "prospect_creative_style": prospect_strategy,
             "top_competitor_styles": list(set(competitor_strategies))[:3],
+            "prospect_profile": prospect_profile,
+            "edge_deltas": self._edge_deltas(prospect_profile, [c.get("profile") or {} for c in kept_competitors]),
         }
 
         return {

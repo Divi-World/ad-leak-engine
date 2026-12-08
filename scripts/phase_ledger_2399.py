@@ -26,7 +26,7 @@ ROWS = [
     ("P2c", "telemetry-failure flag set",       "api", "_telemetry_failed", "present"),
     ("P2c", "recovery gate on flag",            "bundle", "unquantified", "present"),
     ("P2d", "recovery gate on zero-evidence",   "bundle", "_telemetry_empty", "present"),
-    ("P4",  "contact appendix redacted",        "api", "_redact_text(_appendix", "present"),
+    ("P4",  "contact appendix redacted",        "api", "_redact_url(s['url'])", "present"),
     ("P5",  "competitor brand guard",           "rel", "is_big_brand_domain", "present"),
     ("P6",  "leak id serialized",               "bundle", '"id": getattr(leak, "id"', "present"),
     ("P6",  "fix leak_id serialized",           "bundle", '"leak_id": getattr(fix', "present"),
