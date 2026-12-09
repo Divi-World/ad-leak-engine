@@ -120,3 +120,87 @@ Webhooks for payment success/failure -> update DB quota.
 Connect Resend/SendGrid for automated email dispatch.
 Configure SPF/DKIM/DMARC for adleakengine.com.
 Unsubscribe/opt-out compliance handling.
+
+
+
+Phase 1: RW-1 ✅ · RW-2 Deduplicator · RW-3 ConnectionPool · RW-4 lead-flow actor · RW-5 shard partitioning
+Phase 2: UP-1 popup hardening · UP-2 human behaviour · UP-3 Next.js templates · UP-4 signal routing (23 undispatched) · UP-5 hard-block retry · UP-6 Woo pixel_not_firing 0 blocks · UP-7 L3 0 blocks
+Phase 3: BL-1 scheduler … BL-16 direct-mode financial enrichment
+Phase 4: HY-1 Tor URL … HY-11 working-tree artefacts
+Phase 5: HO-1 Docker … HO-10 health
+Phase 6: confirmed LEAVE — MultiPageCrawler, PixelProbe, SessionHandshake, EvidenceStorage, get_random_ua, parse_html_to_ads, health_check methods, detect_cms/get_fix_context
+Owner decisions: OD-1 history purge · OD-2 gitignore · OD-3 breaker 5/300 vs 1/60 · OD-4 get_backoff placement
+
+
+Phase R1 — Social Handle Fallback in Contact Field
+Evidence: davidarchy scan returns emails=0 socials=5 phones=4
+Gap: When emails=0, the contact_email field in OutreachPack still shows empty/null instead of falling back to facebook.com/DavidArchyWear
+Action: In api.py post-scan assembly, if discovered_emails == [], populate contact_email from first social handle in page.raw['socials']
+File: src/ad_leak_engine/orchestrator/routes/api.py (contact assembly section)
+Phase R2 — Business Language Report Rewrite
+Evidence: Logs still emit tracking_architecture: BROWSER_ONLY, capi_sniffer_status: ACTIVE_URL_ONLY, forensic_note, pixel_validation: real_pixel_confirmed_by_config
+Gap: Teardown markdown contains raw technical keys, not business sentences
+Action: In outreach/bundle.py _generate_teardown(), map technical fields to human-readable paragraphs
+Example: "Meta Pixel Status: Your Pixel (2272585813006350) is confirmed active via network config bundle. However, no server-side (CAPI) backup is visible. On iPhones and ad-blocker browsers, 20–30% of conversion data may be silently lost."
+Phase R3 — Report Credibility & Value Audit (Leak Weighting)
+Evidence: davidarchy shows leak_count=7, fix_count=6 but includes L3 UX issues (small tap targets) alongside critical tracking gaps
+Gap: No severity differentiation between "Missing Purchase Event" (revenue leak) and "Small Tap Targets" (cosmetic)
+Action: Add business_impact_score field to each leak object. Weight: tracking/attribution = 1.0, funnel = 0.8, creative = 0.5, UX = 0.2
+File: src/ad_leak_engine/outreach/bundle.py (leak sorting/assembly)
+Phase R4 — Prospect Qualification Signal
+Evidence: Guard matrix exists (133 big brands), is_big_brand_domain function at line 634
+Gap: No "enterprise detected" or "low trust" flag surfaced in report
+Action: Add prospect_qualification section to teardown:
+If domain matches guard list → "Outside SMB target — enterprise brand"
+If email=0 AND socials=0 → "Low contact viability"
+If WAF blocked all vectors → "High-security site — limited evidence grade"
+PRIORITY TIER 2: Intelligence Depth
+Phase I1 — Evidence-Backed Competitor Intelligence
+Evidence: Niche audit found 100 ads but competitor benchmark shows global giants (SHEIN, Alibaba) for small boutiques
+Gap: filter_competitors in shared/competitor_relevance.py (marked refs=1, exists) not being invoked in the competitor selection path
+Action: After Ad Library scrape, apply size-band filter. Compare only advertisers with similar active ad count (±3x of prospect)
+File: src/ad_leak_engine/intelligence/competitor.py → find_competitors_by_niche()
+Phase I2 — Ad Creative & Copy Fingerprinting
+Evidence: 100 ads scraped, but no analysis of media type (IMAGE/VIDEO/CAROUSEL) or copy variation
+Gap: no_video_creative, no_ab_variation leaks use generic boilerplate
+Action: Parse media_type field from scraped ads. Count unique body strings. Generate specific recommendation with competitor stats
+File: src/ad_leak_engine/leak_scan/l1_creative.py
+Phase I3 — Email Quality Verification (Localized)
+Evidence: assistenza@ecobioboutique.it scored 50 (fallback) because Italian role names missing
+Gap: email_tiering.py dictionary only covers English role prefixes
+Action: Add localized role names for top 10 languages (IT: assistenza, info; ES: atencion, contacto; FR: contact, infos; DE: kontakt, info; PT: atendimento; NL: klantenservice)
+File: src/ad_leak_engine/shared/email_tiering.py
+PRIORITY TIER 3: Financial & Infrastructure
+Phase F1 — Financial Output Rebranding
+Evidence: RoadMap specifies changing "heuristic" → "benchmark_estimated"
+Gap: Not yet applied in output strings
+Action: Global replace in api.py and bundle.py: "heuristic" → "benchmark_estimated" in all user-facing output fields
+Constraint: Internal logic unchanged. Only display strings modified.
+Phase F2 — SSE Stream Endpoint Activation
+Evidence: stream_scan_status exists at api.py:2178 (marked refs=0 = external caller only)
+Gap: Frontend still polls via setInterval (per RoadMap Phase 1.2)
+Action: Verify endpoint returns text/event-stream. Frontend switches to EventSource. No backend change needed if endpoint already functional.
+Command: curl -N -H "Authorization: Bearer dev_key_2399" http://127.0.0.1:8000/api/v1/scan/stream/{job_id}
+Phase F3 — Multi-Tenant State (SQLite via SQLAlchemy)
+Evidence: Current system stores job state in filesystem (output/{uuid}/)
+Gap: No persistent job registry, no concurrent user isolation
+Action: Create persistence/job_store.py with SQLAlchemy model. Store: job_id, tenant_id, url, status, created_at, completed_at, output_path, leak_count, fix_count
+Dependency: Already have redis and celery in requirements (proven by worker startup)
+Phase F4 — CI/CD Live Scraping Proof
+Evidence: WAF bypass works on some sites (davidarchy, noyskincare) but fails on others (beautyfrombees, boots, iherb)
+Gap: No automated proof for acquirer that engine handles real-world blocking
+Action: .github/workflows/ci.yml with pytest --run-live targeting known-accessible domains. Proxy credentials via ${{ secrets.PROXY_URL }}
+PRIORITY TIER 4: Visual & Commercial
+Phase V1 — HTML Report Generator (Jinja2)
+Evidence: Current output is teardown.md (markdown)
+Gap: No styled, interactive report for executive consumption
+Action: templates/report.html.j2 with Tailwind CSS, severity heatmap, financial chart, code snippet viewer (Prism.js)
+Phase V2 — Executive Summary One-Pager
+Evidence: generate_executive_summary exists in message_gen.py (marked refs=1)
+Gap: Output not yet formatted as "first 3 seconds" hook
+Action: Bold metrics: Total Leaks, Est. Monthly Loss, Top Priority Fix. Consultative tone.
+Phase C1 — Dockerization
+Phase C2 — PostgreSQL Migration
+Phase C3 — Auth (JWT + RBAC)
+Phase C4 — Stripe Billing
+Phase C5 — Outreach Automation (Resend/SendGrid)

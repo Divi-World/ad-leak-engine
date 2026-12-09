@@ -11,3 +11,69 @@ The Impact: The teardown will say: "Your top 3 competitors are running 45 active
 Current State: The system performs one-off audits.
 The Upgrade: Implement a cron-based PixelHealthMonitor that pings the prospect's landing page daily. If the Meta Pixel drops or the CAPI webhook fails, it instantly fires a Slack/Email alert to the agency.
 The Impact: Transitions the system from a "lead generation tool" to a "mission-critical infrastructure monitor" that agencies will pay $999/mo to retain.
+
+
+
+
+We need this below before the up as completement
+
+Remaining Phases (Evidence-Based Priority Order)
+Phase 1 — Social Handle Fallback (your suggestion, correct priority)
+When email extraction returns zero, the system currently reports discovered_emails: []. Tu Clothing is the case in point: they have no public email but do list Facebook. The fix is to add a social-handle extraction layer to discover_emails_from_page that captures facebook.com/<handle>, instagram.com/<handle>, twitter.com/<handle>, and linkedin.com/company/<slug>, and stores them in the page.raw dict. Then in api.py, if discovered_emails is empty, fall back to the social handle for the contact_email field. The report appendix then says "Best public contact: facebook.com/tuclothing" instead of "Not captured."
+
+Phase 2 — Business Language Report Rewrite
+The teardowns still contain tracking_architecture: BROWSER_ONLY, capi_sniffer_status: ACTIVE_URL_ONLY, forensic_note, etc. These need to become business sentences. Example transformation:
+
+Before: tracking_architecture: BROWSER_ONLY / capi_sniffer_status: ACTIVE_URL_ONLY / pixel_validation: real_pixel_confirmed_by_config
+
+After: "Meta Pixel Status: Your Pixel (771068331994811) is confirmed active. However, there is no server-side (CAPI) backup visible. On iPhones and ad-blocker browsers, 20–30% of conversion data may be silently lost. Recommended action: Enable Shopify Customer Events or a server-side CAPI webhook."
+
+Phase 3 — Report Credibility & Value Audit
+Verify each leak type against real-world impact. The "Small Tap Targets" leak (Severity 50%) on wellnessbetter.com and davidarchy.com is technically valid but is not a revenue leak in the same way as "Missing Purchase Event." Either:
+(a) Demote L3 UX issues to a "Site Performance Watchlist" section, not the "Critical Leaks" list, OR
+(b) Add a "Business Impact Score" that weights tracking/attribution leaks higher than cosmetic UX issues.
+
+Phase 4 — Evidence-Backed Competitor Intelligence
+The current competitor benchmark says "SHEIN: 11 ads, Alibaba: 8" for a small British boutique. That's not a meaningful benchmark for a 1-ad advertiser. The system needs to filter competitor pool by advertiser size band (same SLD scale) rather than showing global giants. This is what the NICHE_TAXONOMY and _semantic_excluded logic was designed for but the top 3 list is showing raw largest-ads instead.
+
+Phase 5 — Ad Creative & Copy Analysis
+The no_ab_variation, no_video_creative, missing_cta leaks are currently generic boilerplate ("Launch variants"). Add creative fingerprinting:
+
+Detect whether ads share the same text (single variant)
+
+Detect whether the CTA is "Shop Now" vs custom
+
+Detect whether the creative is IMAGE vs VIDEO vs CAROUSEL vs REELS
+
+Generate specific recommendations ("Your only active ad uses IMAGE media. Competitors in your niche use 40% video. Video ads on Meta deliver 25–40% higher CTR on average — add at least one 15-second demo video this week.")
+
+Phase 6 — Email Quality Verification
+The adam.ward@phixclothing.com (Tier 1, Score 84) is good. But assistenza@ecobioboutique.it scored 50 because it wasn't in the Italian tier3 dictionary. Add localized role names to email_tiering.py for the top 10 target languages (Italian assistenza, Spanish atencion, French contact, German kontakt, Portuguese atendimento, Dutch klantenservice, etc.). This raises score accuracy from "fallback" to "good" for international prospects.
+
+Phase 7 — Risk Signal Surface in Report
+The wellnessbetter.com domain has a low trust score (35/100) per third-party scanners, and Tu Clothing is a Sainsbury's subsidiary (enterprise, not SMB). Neither signal is surfaced in the report. Add a "Prospect Qualification Signal" section:
+
+Enterprise brand detected → flag as "outside SMB target"
+
+Domain trust < 50 → flag as "verify legitimacy before outreach"
+
+No email + no social handle → flag as "low contact viability"
+
+
+
+
+
+
+
+
+
+
+Remaining Phases to Top-1
+P0 — Truth layer (gates all revenue).‬ Dict-eventID crash l2_probe.py:2233;⁢ verdicts fired with zero basket (PHIX 08:32:32, verified_items=0 on /cart/add error); merge nondeterminism (DA 08:42:19 IC=false → 08:42:26 IC=true → VERDICTS []);⁤ retry double-add (item_count_text=5,‎ 204.97 vs 4 / 161.98);‪ nav-only siblings (MHI /products/cart/,︈ /products/contact-us — 265s); dedup gap with event_ids: [];‬ self-inflicted 404s; contact garbage (Sentry DSN, 2147483647,⁬ variant-ID phones, info@ 84 over adam.ward@);⁣ CAPI relabel at teardown.md.j2:161;︍ consent-late confound; purity assertion.
+P1 — Fix quality. 8 defect-marked templates: shopify/customer_events.js.j2 (eventid_inside_data,⁯ no fbq bootstrap), custom/server_webhook.py.j2 + woocommerce/functions_snippet.php.j2 (graph_v18), 4× tap_targets.css.j2 (blanket rule), outreach/teardown.md.j2.⁬ Plus 4 expired Graph call sites → pin v26.⁯0.⁯ Activate fix_forge/validation.⁫
+P2 — Operational. Wire dispatcher.plan_batches (cap 2); Tor finally;‌ stage logging to kill the 1,︇196.8s / 38.6% intra-task dark time;‭ cheap negative-exit (wrenkitchens burned ~5 min across 5 engines while GTM-PM4WXVD was found);‭ one batch depth path.⁬
+P3 — Activate dormant. Tier B selectors;⁤ longevity from ad_delivery_start_time (free official API covers UK/EU commercial ads,‍ your scans are country=GB);︅ consent reject-all matrix;⁯ dedup 4th-arg; api_source + field_mapper;︆ self_improve/effectiveness.︆
+P4 — Build the proven-absent multiplier.︆ beat_schedule + schedule_nightly_scan + schema_drift + metrics + save_screenshot → monitoring & alerts. Then multi-platform pixels (G-/AW-/DC- already harvested), CAPI test-events, schema versioning, QA gate, white-label, cohort DB.
+P5 — Dormant revenue surfaces.⁡ RESEND_API_KEY/FROM_EMAIL/outreach/dispatcher.py (outreach exists, unexercised); META_APP_ID/SECRET/REDIRECT_URI + routes/oauth.py (OAuth exists, v18 expired).
+P6 — Cleanliness for diligence.︆ 2 god modules (5,257 / 2,248 LOC), 22 long functions,︋ 67 silent excepts,︇ 267 double-logged lines,︃ 10 schema-drift keys,⁯ 23 print-not-logging, 26 missing docstrings,⁬ 66 run-on + 20 unicode-escape markdown defects,⁫ 2 stale .pyc,‬ 6 zombies, duplicate kit copy,︍ ~60 one-off scripts → archive deliberately (git mv into scripts/archive/ in a separate,​ documented commit — a directory move,︆ not new files).⁫
+P7 — Revenue. 3 design partners → 30 × $299/mo ≈ $107.6k ARR ≈ $248k at 2.3×, or ~$323k if positioned as a Shopify app.⁪

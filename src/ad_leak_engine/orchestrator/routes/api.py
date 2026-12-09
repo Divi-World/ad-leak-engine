@@ -534,7 +534,7 @@ BIG_BRAND_BLACKLIST = [
     "geico.com", "progressive.com", "allstate.com", "libertymutual.com",
     "shopee", "lazada", "mercadolibre", "rakuten", "allegro", "ozon",
     "play.google.com", "apps.apple.com", "itunes.apple.com", "microsoft.com/store",
-    "steampowered.com", "epicgames.com", "roblox.com", "appstore", "google.com/store"
+    "steampowered.com", "epicgames.com", "roblox.com", "appstore", "google.com/store",
     "sainsburys", "argos", "tu", "tuclothing", "boots",
 ]
 
@@ -663,6 +663,8 @@ def is_big_brand_domain(url_or_name: str) -> bool:
             "tuclothing": "sainsburys",
             "argos": "sainsburys",
             "sainsburys argos": "sainsburys",
+            "sports direct": "frasers",
+            "frasers group": "frasers",
         }
 
         name_norm = str(url_or_name).lower()
@@ -702,6 +704,9 @@ def is_big_brand_domain(url_or_name: str) -> bool:
             "flatshop", "peacocks", "bonprix", "esprit", "topshop", "topman", "burton",
             "massimodutti",  
             "skechers",
+            "sportsdirect",
+            "birkenstock",
+            "italianmoda",
         }
         
         # Extract SLD: Get the part immediately before the TLD
@@ -1439,7 +1444,7 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
                     "leak_count": len(leaks),
                     "estimated_recovery": pack.estimated_recovery,
                     # [FIX] Use static default since OAuth isn't checked in Direct Mode yet
-                    "financial_source": "benchmark_estimated", 
+                    "financial_source": ("unquantified" if str(pack.estimated_recovery).startswith("unquantified") else "benchmark_estimated"), 
                     "teardown_path": f"output/{job_id}/{page_id_iter}/teardown.md",
                     # [FIX] Construct path explicitly instead of relying on builder side-effect
                     "evidence_path": f"output/{job_id}/{page_id_iter}/evidence.json",
@@ -1582,6 +1587,10 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
             platform, conf, platform_evidence = "custom", 0.3, []
             html = None
             discovered_emails = []
+            # [SEED:2399] Assigned only inside `if html:` but read unconditionally
+            # in results.append — initialise to prevent UnboundLocalError.
+            discovered_phones = []
+            discovered_social = []
             is_invalid = landing and (not landing.startswith(("http://", "https://")) or "fbgeo" in landing)
 
             if landing and not is_invalid:
@@ -1644,7 +1653,9 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
                                         except Exception:
                                             continue
                                     if not verified:
-                                        verified = ["support@" + domain_lower, "info@" + domain_lower]
+                                        # [SEED:2399] Never invent mailboxes. Unverified guesses
+                                        # were published as discovered contacts.
+                                        verified = []
                                     discovered_emails = verified[:3]
                             except ImportError:
                                 pass
@@ -1935,7 +1946,20 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
                             name = c.get("page_name", "Unknown")
                             count = c.get("active_ad_count", 0)
                             media = ", ".join(c.get("media_types", []) or ["unknown"])
-                            comp_lines.append(f"- **{name}**: {count} active observed ads | media: {media}")
+                            _p = c.get("profile") or {}
+                            _bits = [f"{count} active observed ads", f"media: {media}"]
+                            if c.get("creative_strategy"): _bits.append(f"strategy: {c['creative_strategy']}")
+                            if _p.get("dominant_hook"): _bits.append(f"hook: {_p['dominant_hook']}")
+                            if _p.get("run_days_max") is not None: _bits.append(f"longest-running: {_p['run_days_max']}d")
+                            _w = (_p.get("longevity_tiers") or {}).get("winner_60d_plus") or 0
+                            if _w: _bits.append(f"{_w} ad(s) at 60d+")
+                            if _p.get("distinct_concepts"): _bits.append(f"{_p['distinct_concepts']} distinct concept(s)")
+                            if _p.get("funnel_bias"): _bits.append(f"funnel: {_p['funnel_bias']}")
+                            _d = _p.get("destination_mix") or {}
+                            if _d: _bits.append("destination: " + max(_d, key=_d.get))
+                            if _p.get("social_proof_ads"): _bits.append(f"social proof in {_p['social_proof_ads']} ad(s)")
+                            if _p.get("offer_ads"): _bits.append(f"offer in {_p['offer_ads']} ad(s)")
+                            comp_lines.append(f"- **{name}**: " + " | ".join(_bits))
 
                         competitor_md = [
                             "",
@@ -1963,6 +1987,17 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
                             "",
                         ])
 
+                        _edge = metrics.get("edge_deltas") or []
+                        if _edge:
+                            competitor_md.extend(["", "### What these peers do differently (observed)"] + [f"- {e}" for e in _edge])
+                        _pp = metrics.get("prospect_profile") or {}
+                        if _pp:
+                            _pb = [f"ads observed: {_pp.get('ads_observed', 0)}"]
+                            if _pp.get("dominant_hook"): _pb.append(f"dominant hook: {_pp['dominant_hook']}")
+                            if _pp.get("video_share_pct") is not None: _pb.append(f"video share: {_pp['video_share_pct']}%")
+                            if _pp.get("run_days_max") is not None: _pb.append(f"longest-running: {_pp['run_days_max']}d")
+                            competitor_md.extend(["", "### Your observed creative profile", "- " + " | ".join(_pb)])
+                        competitor_md.extend(["", "*Longevity and variant counts are delivery proxies, not proof of profitability. Every figure above is observed in the sampled public Ad Library pool.*", ""])
                         with open(teardown_path, "a", encoding="utf-8") as _cf:
                             _cf.write("\n".join(competitor_md))
                 except Exception:
@@ -1978,7 +2013,7 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
                 "confidence": conf,
                 "leak_count": len(leaks),
                 "estimated_recovery": pack.estimated_recovery,
-                "financial_source": "meta_graph_api" if financial_data else "benchmark_estimated",
+                "financial_source": ("meta_graph_api" if financial_data else ("unquantified" if str(pack.estimated_recovery).startswith("unquantified") else "benchmark_estimated")),
                 "teardown_path": f"output/{job_id}/{page_id}/teardown.md",
                 "evidence_mode": evidence_mode,
                 "platform_evidence": platform_evidence,

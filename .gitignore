@@ -103,3 +103,22 @@ _investigation_*/
 _structural_map_*/
 *.log
 celery_new.log
+
+# --- audit guard ---
+node_modules/
+__pycache__/
+*.pyc
+.next/
+AUDIT/
+.env
+data/debug/
+data/ledger_*/
+tools/tor/
+*.exe
+.pytest_cache/
+
+*.egg-info/
+*.log
+*.bak*
+backup/
+data/quarantine_*/

@@ -32,10 +32,10 @@ python -c "import redis; r = redis.Redis(host='localhost', port=6379, db=0); r.f
 ps aux | grep celery
 
 Start the Celery Worker (in a NEW terminal):
-   celery -A src.ad_leak_engine.orchestrator.celery_app worker --loglevel=info --pool=solo
+celery -A src.ad_leak_engine.orchestrator.celery_app worker --loglevel=info --pool=solo
 
 Start Uvicorn (in your main backend terminal):
-    uvicorn src.ad_leak_engine.orchestrator.app:app --reload --port 8000
+uvicorn src.ad_leak_engine.orchestrator.app:app --reload --port 8000
 
 
 

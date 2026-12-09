@@ -130,6 +130,12 @@ def _is_valid_business_email(email: str) -> bool:
     if any(nd in domain for nd in noise_domains):
         return False
 
+    # [SEED:2399] Exact-match placeholder domains. Deliberately separate from
+    # the substring list above: 'domain.com' as a substring would also reject
+    # legitimate hosts such as fashiondomain.com.
+    if domain in {"domain.com"}:
+        return False
+
     # [SEED: 2399] Reject free-mail providers on business landing pages
     # These are form-test artifacts or scraped placeholder addresses, not real business contacts.
     freemail_domains = {"gmail.com", "yahoo.com", "hotmail.com", "outlook.com", "aol.com",

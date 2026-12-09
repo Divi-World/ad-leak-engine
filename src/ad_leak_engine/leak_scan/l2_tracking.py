@@ -633,13 +633,16 @@ class L2TrackingScanner(AbstractLeakScanner):
             for _v in _verdicts:
                 if _v.get('transmission') == 'transmitting' and _v.get('missing_events'):
                     _gaps[_v['pixel_id']] = _v['missing_events']
+            _missing_union = sorted({e for _evs in _gaps.values() for e in _evs})
             if _gaps and (_tl.get('items_added_verified') or 0) > 0 and 'pixel_funnel_event_gap' not in _have:
                 leaks.append(Leak(
                     page_id=page.id,
                     tier='L2',
                     signal='pixel_funnel_event_gap',
                     severity=0.72,
-                    recommendation='These transmitting pixels observed a verified basket but fired no AddToCart/InitiateCheckout/Purchase. Map each funnel stage to the pixel that owns it.',
+                    recommendation=('These transmitting pixels observed a verified basket but fired no '
+                                      + '/'.join(_missing_union)
+                                      + '. Map each funnel stage to the pixel that owns it.'),
                     evidence=dict(_base, per_pixel_gaps=_gaps),
                 ))
                 _have.add('pixel_funnel_event_gap')
