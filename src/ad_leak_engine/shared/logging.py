@@ -23,6 +23,7 @@ def get_logger(name: str = "ad_leak_engine") -> logging.Logger:
     logger = logging.getLogger(name)
     if not logger.handlers:
         logger.setLevel(logging.INFO)
+        logger.propagate = False  # ale_log_dedupe
         
         # Console handler (clean output for CLI)
         ch = logging.StreamHandler(sys.stdout)

@@ -2595,10 +2595,10 @@ navigator.permissions.query = (parameters) => (
             try:
                 url_after = page.url
                 count_after = _read_cart_count()
-                navigated = url_after != url_before and (
-                    any(k in url_after.lower() for k in ("/cart", "/basket", "/bag", "/trolley", "/checkout"))
-                    or url_after.rstrip("/") != product_url.rstrip("/")
-                )
+                _u_after = (url_after or "").lower()  # ale_atc_nav_guard
+                _cart_page = any(k in _u_after for k in ("/cart", "/basket", "/bag", "/trolley", "/checkout"))
+                _add_ep = any(k in _u_after for k in ("/cart/add", "/cart/update", "/add-to-cart", "/basket-api"))
+                navigated = url_after != url_before and _cart_page and not _add_ep
                 # (3) Count-based proof
                 count_changed = (
                     count_before is not None

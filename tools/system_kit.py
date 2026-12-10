@@ -998,7 +998,7 @@ REWIRE = [
   "proof":"fires on Shopify phix/davidarchy/musthaveideas; PHIX Tier C returns 400",
   "fix":"gate on platform==sfcc and confidence>=0.8; select variant on Shopify"},
  {"id":"RW-06","ph":"PH-01","sev":"HIGH","glob":"**/leak_scan/l2_probe.py",
-  "rx":r'\["capi_events"\]\.append',"done":"ale_browser_beacons",
+  "rx":r'\["capi_events"\]\.append',"done":"selectattr('event_name'",
   "desc":"capi_events populated from BROWSER captures then labelled server-side",
   "proof":"Horace /tr=0 yet 'CAPI payloads captured: 3'; 73/116 reports mislabelled",
   "fix":"rename to browser_tr_beacons; keep true CAPI config signals separate"},
@@ -1042,8 +1042,8 @@ REWIRE = [
   "desc":"shadow detect_attribution_gap crashes on page=None; local copy uses getattr",
   "proof":"probe() calls detect_attribution_gap(None, out); local copy is superior",
   "fix":"delete shadow or delegate to the local superior implementation"},
- {"id":"RW-15","ph":"PH-07","sev":"MED","glob":"**/*.py",
-  "rx":r'LeakWarning|logging\.basicConfig',"done":"ale_log_dedupe",
+ {"id":"RW-15","ph":"PH-07","sev":"MED","glob":"**/shared/logging.py",
+  "rx":r'logger\.addHandler\(ch\)',"done":"ale_log_dedupe_full",
   "desc":"every log line emitted twice (WARNING+INFO)",
   "proof":"267 double-logged messages measured by reconcile",
   "fix":"single handler/propagation config"},
@@ -1159,7 +1159,14 @@ def register(a):
         f"### PH-12 Hosting/scale — {st('PH-12')}; scale_batching={caps.get('scale_batching',{}).get('verdict')}, retired={len(retired)}","",
         "## 14. Order of execution",
         "PH-01 -> PH-02 -> PH-04 -> PH-05 -> PH-06 -> PH-09 -> PH-10 -> PH-11 -> PH-12 -> PH-07 -> PH-08",
-        "Every step re-runs truth/deep/register; EXECUTED must not regress."]
+        "Every step re-runs truth/deep/register; EXECUTED must not regress.",
+        "", "## 15. Continuation contract (any engineer resumes here)",
+        "- Truth artifacts: AUDIT/REGISTER.md, TRUTH.csv, EVIDENCE.csv, MODE_MATRIX.csv, deep.json, truth.json.",
+        "- Pristine coverage backup: AUDIT/dead_historical_20261209.json (never delete; rebase rebuilds from it).",
+        "- Restore points: git tags pre-ph01 / pre-rewire-baseline; branches backup/pre-ph01, backup/pre-rewire.",
+        "- Change rule: fix dry-run -> apply x2 (2nd changed=0) -> compileall -> rebase -> truth (EXECUTED>=242) -> register -> push.",
+        "- Two modes: niche (HYBRID/SOURCE; live/snapshot) and direct (GATE/DIRECT_POLICY; direct_live_probe). Never collapse them.",
+        "- Pending reads: celery_app.py 1-60 (worker_redirect_stdouts), forge.py render context, api.py:1457 funnel_status."]
     (Path(a.audit)/"REGISTER.md").write_text("\n".join(L),encoding="utf-8")
     jw(a.audit,"register.json",{"rewire":rw,"open":nopen,"counts":cnt,
         "partition_ok":len(EX)+len(RU)+len(DD)+len(BR)+len(NT)+len(UM)==T.get("inventory_funcs")})
@@ -1333,6 +1340,12 @@ if "deep" not in ORDER: ORDER.append("deep")
 
 
 # ---------------- FIX: guarded, anchored, idempotent implementation ----------------
+_NL = chr(10)  # ale_b3_escape_fix
+_BOOT = "!function(f,b,e,v,n,t,s){if(f.fbq)return;n=f.fbq=function(){n.callMethod?\nn.callMethod.apply(n,arguments):n.queue.push(arguments)};if(!f._fbq)f._fbq=n;\nn.push=n;n.loaded=!0;n.version='2.0';n.queue=[];t=b.createElement(e);t.async=!0;\nt.src=v;s=b.getElementsByTagName(e)[0];s.parentNode.insertBefore(t,s)}\n(window,document,'script','https://connect.facebook.net/en_US/fbevents.js');\nfbq('init', 'YOUR_PIXEL_ID_HERE');\n"
+_TDNEW = "{% set _ce = (audit.get('capi_events') or []) | select('mapping') | list %}{% set _srv = _ce | selectattr('event_name','equalto','server_event') | list %}{% set _cli = _ce | selectattr('event_name','equalto','client_event') | list %}{% if _cli %}- **Browser pixel beacons (`/tr`) captured:** {{ _cli | length }}\n{% endif %}{% if _srv %}- **Server-side (CAPI) payloads captured:** {{ _srv | length }}\n{% endif %}"
+_NAV_OLD = '                navigated = url_after != url_before and (\n                    any(k in url_after.lower() for k in ("/cart", "/basket", "/bag", "/trolley", "/checkout"))\n                    or url_after.rstrip("/") != product_url.rstrip("/")\n                )'
+_NAV_NEW = '                _u_after = (url_after or "").lower()  # ale_atc_nav_guard\n                _cart_page = any(k in _u_after for k in ("/cart", "/basket", "/bag", "/trolley", "/checkout"))\n                _add_ep = any(k in _u_after for k in ("/cart/add", "/cart/update", "/add-to-cart", "/basket-api"))\n                navigated = url_after != url_before and _cart_page and not _add_ep'
+
 FIX_SPECS = [
  {"id":"PH01-A","desc":"unwrap dict event_id inside the (event,event_id) tuple key",
   "glob":"**/leak_scan/l2_probe.py","kind":"anchor_line_block",
@@ -1347,7 +1360,7 @@ FIX_SPECS = [
     '_k = (_x.get("event"), _eid)',
   ]},
  {"id":"PH01-B","desc":"CAPI mislabel -> browser beacons (73/116 reports)",
-  "glob":"**/outreach/templates/teardown.md.j2","kind":"literal",
+  "glob":"**/outreach/templates/teardown.md.j2","kind":"literal","done":"selectattr('event_name'",
   "old":"- **Server-side (CAPI) payloads captured:**",
   "new":"- **Browser pixel beacons (`/tr`) captured:**"},
  {"id":"PH02-A","desc":"expired Graph v18-v24 -> v26.0 (modules)",
@@ -1395,6 +1408,30 @@ FIX_SPECS = [
   "glob":"**/leak_scan/l2_probe.py","kind":"anchor_line_block",
   "anchor":'seen.add(clean)',"done":"seen.add(_ident)",
   "block":['seen.add(_ident)']},
+  {"id":"B3-1","desc":"Shopify pixel: fbq bootstrap + init (RW-10)",
+  "glob":"**/templates/shopify/customer_events.js.j2","kind":"literal","done":"fbq('init'",
+  "old":'// Location: Shopify Admin > Settings > Customer Events > Add custom pixel' + _NL,
+  "new":'// Location: Shopify Admin > Settings > Customer Events > Add custom pixel' + _NL + _BOOT},
+ {"id":"B3-2","desc":"split browser beacons vs true CAPI + run-on (RW-06)",
+  "glob":"**/outreach/templates/teardown.md.j2","kind":"literal","done":"selectattr('event_name'",
+  "old":"{% if audit.get('capi_events') %}- **Browser pixel beacons (`/tr`) captured:** {{ (audit.get('capi_events') or []) | length }}{% endif %}",
+  "new":_TDNEW},
+ {"id":"B4-1","desc":"ATC navigation proof: cart page only (RW-02)",
+  "glob":"**/leak_scan/l2_probe.py","kind":"literal","done":"ale_atc_nav_guard",
+  "old":_NAV_OLD,"new":_NAV_NEW},
+
+ {"id":"B5-1","desc":"repair _srv label corrupted by legacy PH01-B re-fire",
+  "glob":"**/outreach/templates/teardown.md.j2","kind":"literal",
+  "old":'{% if _srv %}- **Browser pixel beacons (`/tr`) captured:**',
+  "new":'{% if _srv %}- **Server-side (CAPI) payloads captured:**'},
+ {"id":"B5-2","desc":"logger.propagate=False kills root-propagation twin (RW-15 part 1)",
+  "glob":"**/shared/logging.py","kind":"literal","done":"ale_log_dedupe",
+  "old":'        logger.setLevel(logging.INFO)',
+  "new":'        logger.setLevel(logging.INFO)' + '\n        logger.propagate = False  # ale_log_dedupe'},
+ {"id":"B5-3","desc":"celery: stop stdout re-emit twin + root hijack (RW-15 part 2)",
+  "glob":"**/orchestrator/celery_app.py","kind":"literal","done":"worker_redirect_stdouts",
+  "old":"task_track_started=True,",
+  "new":"task_track_started=True,"+'\n    worker_redirect_stdouts=False,\n    worker_hijack_root_logger=False,'},
 ]
 
 def _fbq_fix(text):
@@ -1425,6 +1462,7 @@ def fix(a):
             if any(s in p.parts for s in ("__pycache__",".venv")): continue
             t=changed.get(str(p), rd(p)); orig=t
             if spec["kind"]=="literal":
+                if spec.get("done") and spec["done"] in t: already+=1; continue
                 if spec["new"] in t and spec["old"] not in t: already+=1; continue
                 if spec["old"] not in t: skipped+=1; continue
                 t=t.replace(spec["old"],spec["new"]); hits+=1
@@ -1485,5 +1523,117 @@ def fix(a):
 
 PHASES["fix"]=fix
 if "fix" not in ORDER: ORDER.append("fix")
+
+
+# ---------------- REBASE: rebuild historical ledger against current source (idempotent) ----------------
+def rebase(a):
+    import subprocess
+    AUD=Path(a.audit)
+    def git(c):
+        return subprocess.run("git "+c,shell=True,capture_output=True,text=True).stdout or ""
+    cands=sorted(AUD.glob("dead_historical*.json"))
+    if not cands:
+        cur=jl(a.audit,"dead.json")
+        if cur.get("_ale_remaps") or cur.get("_ale_rebase"):
+            print("[REBASE] ABORT: no pristine backup and ledger already shifted."); return
+        cands=[AUD/"dead.json"]
+    pris=cands[0]; J=json.loads(pris.read_text(encoding="utf-8")); rows=J.get("ledger") or []
+    targets=sorted({str(r.get("file","")).replace("\\","/") for r in rows
+                    if isinstance(r.get("line"),int) and r.get("file")})
+    plan={}
+    for tgt in targets:
+        if not Path(tgt).exists(): continue
+        base=None
+        for c in git('log --format=%H -- "'+tgt+'"').split():
+            blob=git('show '+c+':"'+tgt+'"')
+            if blob and "ale_" not in blob:
+                base=c; break
+        if not base:
+            print("[REBASE] no pre-patch commit for "+tgt+" -> unchanged"); continue
+        hk=[]
+        d=git('diff -U0 '+base+' -- "'+tgt+'"')
+        for m in re.finditer(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", d):
+            Aa=int(m.group(1)); B=int(m.group(2) or 1); E=int(m.group(4) or 1)
+            hk.append((Aa+max(B,1)-1, E-B))
+        plan[tgt]=(base[:12],hk)
+    n=0
+    for r in rows:
+        f=str(r.get("file","")).replace("\\","/")
+        if f in plan and isinstance(r.get("line"),int):
+            nl=r["line"]+sum(dl for oe,dl in plan[f][1] if oe < r["line"])
+            if nl!=r["line"]: r["line"]=nl; n+=1
+    J["ledger"]=rows
+    J["_ale_rebase"]={k:{"base":v[0],"hunks":v[1]} for k,v in plan.items()}
+    J.pop("_ale_remaps",None)
+    (AUD/"dead.json").write_text(json.dumps(J,indent=2),encoding="utf-8")
+    print("[REBASE] pristine="+pris.name+" rows_shifted="+str(n))
+    for k,v in plan.items(): print("  "+k+" base="+v[0]+" hunks="+str(v[1]))
+    reach(a)
+    print("[REBASE] reach regenerated from current source. Next: truth")
+
+PHASES["rebase"]=rebase
+if "rebase" not in ORDER: ORDER.append("rebase")
+
+
+# ---------------- COMMERCE: e-commerce knowledge coverage audit (read-only) ----------------
+COMMERCE_PACK = {
+ "shopify_variant_select": ['select[name="id"]', "select[name='id']", 'input[name="id"]', "name='id'", 'name="id"'],
+ "shopify_product_json":   ["/products/", ".js?variant", "variants", "available"],
+ "shopify_atc_ajax":       ["/cart/add.js", "cart/add.js"],
+ "shopify_cart_truth":     ["/cart.js", "cart.js"],
+ "shopify_checkout":       ["name='checkout'", 'name="checkout"', "cart__checkout", "shopify-payment-button", "/checkout"],
+ "woocommerce":            ["variations_form", "attribute_pa_", "single_add_to_cart_button", "variation_id", "checkout-button", "wc-proceed-to-checkout", "add-to-cart="],
+ "bigcommerce":            ["form-action-addToCart", "data-button-type", "cart.php", "data-product-attribute"],
+ "magento":                ["swatch-option", "super_attribute", "form_key", "product-addtocart-button", "proceed-to-checkout"],
+ "consent_cookieyes":      ["cky-btn-accept", "cookieyes"],
+ "consent_shopify_native": ["shopify-pc__banner", "shopify-pc"],
+ "consent_pandectes":      ["pandectes"],
+ "consent_onetrust":       ["onetrust-accept-btn-handler"],
+ "cta_vocab":              ["buy now", "buy it now", "place order", "complete order", "proceed to checkout", "secure checkout", "continue to payment", "add to bag", "add to basket"],
+ "stock_vocab":            ["sold out", "out of stock", "in stock", "unavailable"],
+ "funnel_leadgen":         ["where to buy", "find a store", "book a", "request a quote", "get a quote", "consultation", "book demo", "schedule"],
+ "funnel_quiz":            ["quiz", "advertorial", "pre-lander", "prelander"],
+ "funnel_other":           ["donate", "sign up", "subscribe", "download", "lead"],
+ "quantity":               ['name="quantity"', "name='quantity'", "quantity"],
+ "verdict_state_gate":     ["items_added_verified"],
+}
+def commerce(a):
+    files=[str(p) for p in pyfiles(a.src)]
+    text={f:rd(f) for f in files}
+    low={f:t.lower() for f,t in text.items()}
+    rows=[]
+    for cat,toks in COMMERCE_PACK.items():
+        found=[]; missing=[]
+        for tok in toks:
+            hit=None; tl=tok.lower()
+            for f in files:
+                if tl in low[f]:
+                    ln=next((i for i,l in enumerate(text[f].splitlines(),1) if tl in l.lower()),0)
+                    hit=f"{f}:{ln}"; break
+            (found if hit else missing).append({"token":tok,"site":hit})
+        cov=round(100*len(found)/max(1,len(toks)))
+        rows.append({"category":cat,"coverage_pct":cov,"present":found,"missing":[m["token"] for m in missing]})
+    gate="UNKNOWN"
+    for f,t in text.items():
+        if "PROBE_VERDICTS" in t:
+            i=t.find("def probe(")
+            seg=t[max(0,i):t.find("PROBE_VERDICTS")+200] if i>=0 else t
+            gate="GATED" if "items_added_verified" in seg else "UNGATED"
+    jw(a.audit,"commerce.json",{"rows":rows,"verdict_state_gate":gate})
+    L=["# COMMERCE KNOWLEDGE COVERAGE — what the engine knows vs what sites use","",
+       f"verdict_state_gate: **{gate}** (must be GATED: no missing-ATC/IC claim without verified basket)","",
+       "| category | coverage | missing tokens |","|---|---|---|"]
+    for r in rows:
+        L.append(f"| {r['category']} | {r['coverage_pct']}% | {', '.join(r['missing']) or '-'} |")
+    L+=["","## Present evidence (file:line)"]
+    for r in rows:
+        for p in r["present"]:
+            if p["site"]: L.append(f"- {r['category']}: `{p['token']}` at {p['site']}")
+    (Path(a.audit)/"COMMERCE.md").write_text("\n".join(L),encoding="utf-8")
+    print(f"[COMMERCE] verdict_state_gate={gate}")
+    for r in rows: print(f"  {r['category']:24} {r['coverage_pct']:3}%  missing={len(r['missing'])}")
+
+PHASES["commerce"]=commerce
+if "commerce" not in ORDER: ORDER.append("commerce")
 
 if __name__ == "__main__": main()

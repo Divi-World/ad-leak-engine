@@ -38,6 +38,8 @@ app.conf.update(
 
     # --- TRACKING ---
     task_track_started=True,
+    worker_redirect_stdouts=False,
+    worker_hijack_root_logger=False,
     
     # --- BROKER RESILIENCE ---
     broker_connection_retry_on_startup=True,

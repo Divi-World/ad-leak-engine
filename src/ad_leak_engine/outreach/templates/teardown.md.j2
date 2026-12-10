@@ -158,7 +158,9 @@ Every pixel identifier discovered during this audit, graded on evidence — not 
 - **Events observed:** {{ (audit.get('fbq_events_observed') or []) | join(', ') or 'none' }}
 {% if audit.get('fbq_events_with_event_id') %}- **Deduplication identifiers:** {{ (audit.get('fbq_events_with_event_id') or []) | length }} event ID(s) captured{% endif %}
 - **Shared browser/server `event_id`:** {{ audit.get('has_shared_event_id', False) }}
-{% if audit.get('capi_events') %}- **Browser pixel beacons (`/tr`) captured:** {{ (audit.get('capi_events') or []) | length }}{% endif %}
+{% set _ce = (audit.get('capi_events') or []) | select('mapping') | list %}{% set _srv = _ce | selectattr('event_name','equalto','server_event') | list %}{% set _cli = _ce | selectattr('event_name','equalto','client_event') | list %}{% if _cli %}- **Browser pixel beacons (`/tr`) captured:** {{ _cli | length }}
+{% endif %}{% if _srv %}- **Server-side (CAPI) payloads captured:** {{ _srv | length }}
+{% endif %}
 
 ### Funnel Event Coverage
 | Event | Observed |
