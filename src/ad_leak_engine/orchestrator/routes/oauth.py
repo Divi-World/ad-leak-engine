@@ -43,7 +43,7 @@ async def meta_callback(request: Request, code: str = None, state: str = None):
         raise HTTPException(status_code=400, detail="[SEED: 2399] Missing OAuth authorization code.")
         
     # Exchange code for Long-Lived Access Token
-    token_url = "https://graph.facebook.com/v18.0/oauth/access_token"
+    token_url = "https://graph.facebook.com/v26.0/oauth/access_token"
     payload = {
         "client_id": META_APP_ID,
         "redirect_uri": REDIRECT_URI,

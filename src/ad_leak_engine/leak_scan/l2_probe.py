@@ -2229,7 +2229,13 @@ navigator.permissions.query = (parameters) => (
         _seen_eid = {(x.get("event"), x.get("event_id"))
                      for x in merged.get("fbq_events_with_event_id", [])}
         for _x in enriched.get("fbq_events_with_event_id", []):
-            _k = (_x.get("event"), _x.get("event_id"))
+            # ale_norm_eid: Meta may send event_id as a dict (Horace). Unwrap before the tuple key.
+            _eid = _x.get("event_id")
+            if isinstance(_eid, dict):
+                _eid = _eid.get("eventID") or _eid.get("event_id") or _eid.get("eid") or _eid.get("id")
+            if _eid is not None and not isinstance(_eid, (str, int, float, bool)):
+                _eid = json.dumps(_eid, sort_keys=True, separators=(",", ":"))
+            _k = (_x.get("event"), _eid)
             if _k not in _seen_eid:
                 _seen_eid.add(_k)
                 merged.setdefault("fbq_events_with_event_id", []).append(_x)
@@ -2359,10 +2365,20 @@ navigator.permissions.query = (parameters) => (
                 continue
             if not any(m in p.path.lower() for m in markers):
                 continue
-            clean = f"{p.scheme}://{p.netloc}{p.path}" + (f"?{p.query}" if p.query else "")
-            if clean.rstrip("/") == base_url.rstrip("/") or clean in seen:
+            # ale_cand_filter: /products/<nav-slug> is navigation, not a product.
+            _segs = [s for s in p.path.lower().rstrip("/").split("/") if s]
+            _tail = _segs[-1] if _segs else ""
+            if _tail in ("cart","basket","bag","checkout","contact-us","contact","christmas","kitchen",
+                         "cleaning","garden-and-outdoor","best-sellers","money-savers","new-arrivals",
+                         "storage","mymhi","collections","search","account","wishlist","pages","blogs"):
                 continue
-            seen.add(clean)
+            if any(s in ("questions","reviews","size-guide","faq") for s in _segs):
+                continue
+            clean = f"{p.scheme}://{p.netloc}{p.path}" + (f"?{p.query}" if p.query else "")
+            _ident = p.netloc + p.path.lower().rstrip("/")
+            if clean.rstrip("/") == base_url.rstrip("/") or _ident in seen:
+                continue
+            seen.add(_ident)
             out.append(clean)
         return out[:limit]
 
@@ -2538,7 +2554,8 @@ navigator.permissions.query = (parameters) => (
                 try:
                     status = resp.status
                     u = (resp.url or "").lower()
-                    if 200 <= status < 400 and any(k in u for k in ("add", "cart", "basket", "item")):
+                    _u_path = urlparse(resp.url or "").path.lower()  # ale_atc_path_gate
+                    if 200 <= status < 400 and any(k in _u_path for k in ("/cart", "/basket", "/bag", "/trolley", "/checkout", "add-to-cart", "add_to_cart")):
                         logger.info(f"[FUNNEL] ATC verified ({sel_label}) — response {status} on {resp.url}")
                         # Record the ATC response body so we can see whether the
                         # item was actually accepted. A 202 can still carry a

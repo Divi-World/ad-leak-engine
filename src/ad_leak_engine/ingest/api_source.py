@@ -13,7 +13,7 @@ from ..shared.interfaces import AbstractAdSource
 from ..shared.exceptions import BlockedError, EmptyResponseError
 from .normalizer import _parse_date
 
-API_URL = "https://graph.facebook.com/v19.0/ads_archive"
+API_URL = "https://graph.facebook.com/v26.0/ads_archive"
 FIELDS = ("ad_creative_bodies,ad_creative_link_titles,ad_creative_link_urls,"
           "page_id,page_name,ad_delivery_start_time,ad_snapshot_url,publisher_platforms")
 

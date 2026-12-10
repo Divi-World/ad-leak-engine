@@ -17,7 +17,7 @@ def _get_graph_pool():
     return _graph_pool
 
 
-GRAPH_BASE = "https://graph.facebook.com/v19.0"
+GRAPH_BASE = "https://graph.facebook.com/v26.0"
 
 def _as_float(v, default=0.0):
     """Accept a scalar OR Meta's structured action-value array. Never raises."""

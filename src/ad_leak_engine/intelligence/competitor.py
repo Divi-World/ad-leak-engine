@@ -10,7 +10,7 @@ import re
 class CompetitorIntelligence:
     """Benchmarks prospect's ad activity against top competitors."""
 
-    AD_LIBRARY_BASE = "https://graph.facebook.com/v19.0/ads_archive"
+    AD_LIBRARY_BASE = "https://graph.facebook.com/v26.0/ads_archive"
 
     def __init__(self, access_token: str = None):
         # [SEED: 2399] TOP 1 UPGRADE: Bypass API 401s entirely by using elite curl_cffi stealth

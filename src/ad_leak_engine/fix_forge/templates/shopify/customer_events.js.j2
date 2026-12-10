@@ -2,7 +2,7 @@
 // Meta Pixel Customer Events - Ad-Leak-Engine [SEED: 2399]
 // Location: Shopify Admin > Settings > Customer Events > Add custom pixel
 analytics.subscribe("page_viewed", (event) => {
-  fbq('track', 'PageView', {event_id: event.id});
+  fbq('track', 'PageView', {}, {eventID: event.id});
 });
 
 analytics.subscribe("product_viewed", (event) => {
@@ -10,9 +10,8 @@ analytics.subscribe("product_viewed", (event) => {
     content_ids: [event.data.productVariant.id],
     content_type: 'product',
     value: event.data.productVariant.price.amount,
-    currency: event.data.productVariant.price.currencyCode,
-    event_id: event.id
-  });
+    currency: event.data.productVariant.price.currencyCode
+}, {eventID: event.id});
 });
 
 analytics.subscribe("product_added_to_cart", (event) => {
@@ -20,25 +19,22 @@ analytics.subscribe("product_added_to_cart", (event) => {
     content_ids: [event.data.productVariant.id],
     content_type: 'product',
     value: event.data.productVariant.price.amount,
-    currency: event.data.productVariant.price.currencyCode,
-    event_id: event.id
-  });
+    currency: event.data.productVariant.price.currencyCode
+}, {eventID: event.id});
 });
 
 analytics.subscribe("checkout_started", (event) => {
   fbq('track', 'InitiateCheckout', {
     value: event.data.checkout.totalPrice.amount,
-    currency: event.data.checkout.totalPrice.currencyCode,
-    event_id: event.id
-  });
+    currency: event.data.checkout.totalPrice.currencyCode
+}, {eventID: event.id});
 });
 
 analytics.subscribe("payment_info_submitted", (event) => {
   fbq('track', 'AddPaymentInfo', {
     value: event.data.checkout.totalPrice.amount,
-    currency: event.data.checkout.totalPrice.currencyCode,
-    event_id: event.id
-  });
+    currency: event.data.checkout.totalPrice.currencyCode
+}, {eventID: event.id});
 });
 
 analytics.subscribe("checkout_completed", (event) => {
@@ -46,8 +42,7 @@ analytics.subscribe("checkout_completed", (event) => {
     value: event.data.checkout.totalPrice.amount,
     currency: event.data.checkout.totalPrice.currencyCode,
     content_ids: event.data.checkout.lineItems.map(item => item.id),
-    num_items: event.data.checkout.lineItems.length,
-    event_id: event.id
-  });
+    num_items: event.data.checkout.lineItems.length
+}, {eventID: event.id});
 });
 {%- endraw -%}

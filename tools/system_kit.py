@@ -560,6 +560,7 @@ def main():
         s.add_argument("--audit", default="AUDIT")
         s.add_argument("--coverage", default="AUDIT/coverage.json")
         s.add_argument("--logs", nargs="*", default=["worker.log"])
+        s.add_argument("--apply", action="store_true")
         s.add_argument("argv", nargs=argparse.REMAINDER)
     a = ap.parse_args(); Path(a.audit).mkdir(exist_ok=True)
     if a.cmd == "trace": trace(a)
@@ -721,5 +722,768 @@ PHASES["merge"]=merge
 PHASES["runtime"]=runtime
 for _n in ("merge","reach","runtime"):
     if _n not in ORDER: ORDER.append(_n)
+
+
+# ---------------- PROVE: non-invasive evidence union (no process restarts) ----------------
+PROVE_TAG = re.compile(r"\[([A-Z][A-Z0-9_\-]{2,})\]")
+PROVE_TS  = re.compile(r"\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}): (\w+)/MainProcess\] (.*)")
+
+def _enclosing(tree, lineno):
+    best=None
+    for n in ast.walk(tree):
+        if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)):
+            if n.lineno<=lineno<=getattr(n,"end_lineno",n.lineno):
+                if best is None or n.lineno>best.lineno: best=n
+    return best.name if best else "<module>"
+
+def prove(a):
+    inv=jl(a.audit,"inventory.json"); hist=jl(a.audit,"dead.json")
+    rc=jl(a.audit,"reach.json"); imp=jl(a.audit,"imports.json",[])
+    R={(r["file"],r["symbol"]):r["reachable"] for r in rc.get("rows",[])}
+    H={(r["file"],r["symbol"]):r["verdict"] for r in hist.get("ledger",[])}
+    IM={r["file"]:r["verdict"] for r in imp}
+    emit=defaultdict(set); trees={}
+    for m in inv.get("modules",[]):
+        f=m["path"]
+        try: tree=ast.parse(rd(f))
+        except Exception: continue
+        trees[f]=tree
+        for n in ast.walk(tree):
+            if isinstance(n,ast.Constant) and isinstance(n.value,str):
+                for t in PROVE_TAG.findall(n.value):
+                    emit[t].add((f,_enclosing(tree,n.lineno)))
+    seen=Counter(); logfiles=[]
+    cand=[Path(x) for x in (a.logs or [])]
+    cand+= [p for p in Path(".").glob("*.log")] + [p for p in Path(".").glob("*.txt")]
+    cand+= list(Path("logs").glob("*.log")) if Path("logs").exists() else []
+    for p in dict.fromkeys(str(x) for x in cand):
+        p=Path(p)
+        if not p.exists() or not p.is_file(): continue
+        logfiles.append(str(p))
+        for line in rd(p).splitlines():
+            mm=PROVE_TS.search(line)
+            if not mm: continue
+            for t in PROVE_TAG.findall(mm.group(3)): seen[t]+=1
+    logproof=set()
+    for t in seen:
+        logproof |= emit.get(t,set())
+    rep=[]; engines=Counter(); plats=Counter(); modes=Counter(); defects=Counter()
+    for sj in Path(a.output).rglob("status.json"):
+        d=jl(sj.parent,"status.json")
+        for r in (d.get("results") or []):
+            rep.append({"job":sj.parent.name,"page":r.get("page_name"),
+                        "platform":r.get("platform"),"conf":r.get("confidence"),
+                        "leaks":r.get("leak_count"),"mode":r.get("evidence_mode"),
+                        "funnel_status":r.get("funnel_status")})
+            plats[r.get("platform")]+=1; modes[r.get("evidence_mode")]+=1
+    for md in Path(a.output).rglob("teardown.md"):
+        t=rd(md)
+        for e in re.findall(r"Engine that produced the evidence:\*\* (\w+)",t): engines[e]+=1
+        if "Server-side (CAPI) payloads captured" in t: defects["capi_mislabel"]+=1
+        if re.search(r"event_id:\s*event\.id",t): defects["eventid_in_data_arg"]+=1
+        if "v18.0" in t: defects["graph_v18_expired"]+=1
+        if re.search(r"a,\s*button[\s\S]{0,200}min-width:\s*48px",t): defects["blanket_tap_css"]+=1
+        if re.search(r"\\u[0-9a-fA-F]{4}",t): defects["md_unicode_escape"]+=1
+    led=[]
+    for m in inv.get("modules",[]):
+        f=m["path"]
+        for fn in m.get("funcs",[]):
+            k=(f,fn["name"]); rch=R.get(k); h=H.get(k)
+            lp=k in logproof
+            if lp: v,src="EXECUTED","log_emission"
+            elif h=="HOT": v,src="EXECUTED","coverage_historical"
+            elif h in ("DORMANT_RUNTIME","UNEXERCISED_FILE"):
+                v,src=("REACHABLE_UNPROVEN" if rch else "UNREACHABLE"), "coverage_historical"
+            elif h=="DEAD_CANDIDATE":
+                v,src=("UNREACHABLE" if rch is False else "REACHABLE_UNPROVEN"),"static+historical"
+            elif rch is True: v,src="REACHABLE_UNPROVEN","reachability"
+            elif rch is False: v,src="UNREACHABLE","reachability"
+            else: v,src="NO_EVIDENCE","none"
+            led.append({"file":f,"symbol":fn["name"],"line":fn["line"],
+                        "verdict":v,"evidence":src,"reachable":rch,
+                        "historical":h,"module":IM.get(f,"?")})
+    jw(a.audit,"evidence.json",{"ledger":led,"counts":dict(Counter(r["verdict"] for r in led)),
+        "logs_read":logfiles,"tags_seen":len(seen),"emitters_mapped":len(emit),
+        "reports":rep,"engines":dict(engines),"platforms":dict(plats),
+        "evidence_modes":dict(modes),"report_defects":dict(defects),
+        "reach_rows":len(rc.get("rows",[])),"inventory_funcs":sum(len(m.get("funcs",[])) for m in inv.get("modules",[]))})
+    with open(Path(a.audit)/"EVIDENCE.csv","w",newline="",encoding="utf-8") as fh:
+        w=csv.DictWriter(fh,fieldnames=["file","symbol","line","verdict","evidence","reachable","historical","module"])
+        w.writeheader(); w.writerows(led)
+    L=["# EVIDENCE — proven, not assumed","",
+       f"- inventory functions: {sum(len(m.get('funcs',[])) for m in inv.get('modules',[]))}",
+       f"- reach rows: {len(rc.get('rows',[]))}  (delta = {sum(len(m.get('funcs',[])) for m in inv.get('modules',[]))-len(rc.get('rows',[]))})",
+       f"- logs read: {logfiles}",
+       f"- log tags seen: {len(seen)} | source emitters mapped: {len(emit)}",
+       f"- verdicts: {dict(Counter(r['verdict'] for r in led))}",
+       f"- engines observed in reports: {dict(engines)}",
+       f"- platforms: {dict(plats)} | evidence modes: {dict(modes)}",
+       f"- report defects: {dict(defects)}","","## Per-function evidence","| file | symbol | verdict | evidence |","|---|---|---|---|"]
+    for r in led: L.append(f"| {r['file']} | {r['symbol']} | {r['verdict']} | {r['evidence']} |")
+    (Path(a.audit)/"EVIDENCE.md").write_text("\n".join(L),encoding="utf-8")
+    print(f"[PROVE] {dict(Counter(r['verdict'] for r in led))}")
+    print(f"  logs={len(logfiles)} tags={len(seen)} emitters={len(emit)} reports={len(rep)} -> EVIDENCE.md / EVIDENCE.csv")
+
+PHASES["prove"]=prove
+if "prove" not in ORDER: ORDER.append("prove")
+
+
+# ---------------- TRUTH: line-keyed, platform-aware, format-tolerant ----------------
+TRUTH_TAG = re.compile(r"\[([A-Z][A-Z0-9_\-]{2,})\]")
+PLAT_MAP = {"woocommerce":"woocommerce","woo":"woocommerce","bigcommerce":"bigcommerce",
+            "nextjs_headless":"nextjs","nextjs":"nextjs","magento":"magento","sfcc":"sfcc",
+            "commercetools":"commercetools","shopify":"shopify","custom":"custom"}
+
+def _plat_of(path):
+    pp = str(path).replace("\\","/").lower()
+    for tok in ("woocommerce","bigcommerce","nextjs_headless","nextjs","magento","sfcc",
+                "commercetools","shopify","custom"):
+        if tok in pp: return PLAT_MAP[tok]
+    return None
+
+def _qual(src):
+    out = {}
+    for p in pyfiles(src):
+        f = str(p)
+        try: tree = ast.parse(rd(f))
+        except Exception: continue
+        parent = {}
+        for n in ast.walk(tree):
+            for c in ast.iter_child_nodes(n): parent[c] = n
+        for n in ast.walk(tree):
+            if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                chain=[]; cur=parent.get(n)
+                while cur is not None:
+                    if isinstance(cur,ast.ClassDef): chain.append(cur.name)
+                    cur=parent.get(cur)
+                out[(f,n.lineno)] = {"name":n.name,
+                    "qual":".".join(list(reversed(chain))+[n.name]),
+                    "cls":".".join(list(reversed(chain))) or "<module>",
+                    "end":getattr(n,"end_lineno",n.lineno),
+                    "body_start":(n.body[0].lineno if n.body else n.lineno),
+                    "dec":[ast.unparse(d) for d in n.decorator_list]}
+    return out
+
+def truth(a):
+    inv=jl(a.audit,"inventory.json"); hist=jl(a.audit,"dead.json")
+    rc=jl(a.audit,"reach.json"); imp=jl(a.audit,"imports.json",[])
+    Q=_qual(a.src)
+    H={(r["file"],r.get("line")):r["verdict"] for r in hist.get("ledger",[])}
+    R={(r["file"],r.get("line")):r["reachable"] for r in rc.get("rows",[])}
+    IM={r["file"]:r["verdict"] for r in imp}
+    namecount=Counter((f,m["name"]) for (f,l),m in Q.items())
+    collisions=[{"file":f,"name":n,"occurrences":c} for (f,n),c in namecount.items() if c>1]
+    emit=defaultdict(set)
+    for (f,l),m in Q.items():
+        try: tree=ast.parse(rd(f))
+        except Exception: continue
+        for n in ast.walk(tree):
+            if isinstance(n,ast.Constant) and isinstance(n.value,str):
+                if m["body_start"]<=n.lineno<=m["end"]:
+                    for t in TRUTH_TAG.findall(n.value): emit[t].add((f,l))
+    known=set(emit)
+    cand=[Path(x) for x in (a.logs or [])]
+    cand+=list(Path(".").glob("*.log"))+list(Path(".").glob("*.txt"))
+    if Path("logs").exists(): cand+=list(Path("logs").glob("*.log"))
+    if Path("AUDIT").exists(): cand+=list(Path("AUDIT").glob("*.log"))
+    seen=Counter(); logrows=[]; logproof=set()
+    for ps in dict.fromkeys(str(x) for x in cand):
+        p=Path(ps)
+        if not p.is_file(): continue
+        hits=Counter()
+        for line in rd(p).splitlines():
+            for t in TRUTH_TAG.findall(line):
+                if t in known: hits[t]+=1; seen[t]+=1; logproof|=emit[t]
+        logrows.append({"file":ps,"tag_hits":sum(hits.values()),"distinct":len(hits)})
+    reps=[]; plats=Counter(); modes=Counter(); engines=Counter(); defects=Counter()
+    noengine=[]
+    for sj in Path(a.output).rglob("status.json"):
+        d=jl(sj.parent,"status.json")
+        for r in (d.get("results") or []):
+            plats[r.get("platform")]+=1; modes[r.get("evidence_mode")]+=1
+            reps.append({"job":sj.parent.name,"page":r.get("page_name"),
+                         "platform":r.get("platform"),"conf":r.get("confidence"),
+                         "leaks":r.get("leak_count"),"mode":r.get("evidence_mode"),
+                         "funnel_status":r.get("funnel_status")})
+    for md in Path(a.output).rglob("teardown.md"):
+        t=rd(md); es=re.findall(r"Engine that produced the evidence:\*\* (\S+)",t)
+        if es:
+            for e in es: engines[e]+=1
+        else: noengine.append(str(md))
+        if "Server-side (CAPI) payloads captured" in t: defects["capi_mislabel"]+=1
+        if re.search(r"event_id:\s*event\.id",t): defects["eventid_in_data_arg"]+=1
+        if "v18.0" in t: defects["graph_v18_expired"]+=1
+        if re.search(r"a,\s*button[\s\S]{0,220}min-width:\s*48px",t): defects["blanket_tap_css"]+=1
+        if re.search(r"\\u[0-9a-fA-F]{4}",t): defects["md_unicode_escape"]+=1
+    led=[]
+    for m in inv.get("modules",[]):
+        f=m["path"]; plat=_plat_of(f)
+        targeted = (plats.get(plat,0)>0) if plat else None
+        for fn in m.get("funcs",[]):
+            k=(f,fn["line"]); meta=Q.get(k,{})
+            h=H.get(k); rch=R.get(k); lp=k in logproof
+            if lp: v,ev="EXECUTED","log_emission"
+            elif h=="HOT": v,ev="EXECUTED","coverage_historical"
+            elif h in ("DORMANT_RUNTIME","UNEXERCISED_FILE","DEAD_CANDIDATE") or h is None:
+                if rch is False: v,ev="DEAD_UNREACHABLE","reach+historical"
+                elif plat and not targeted: v,ev="DORMANT_NO_TARGET","platform_never_scanned"
+                elif plat and targeted: v,ev="DORMANT_BRANCH","platform_exercised_branch_unhit"
+                elif rch is True: v,ev="REACHABLE_UNPROVEN","reachability"
+                elif rch is None: v,ev="UNMEASURED_REACH","symbol_missing_in_reach"
+                else: v,ev="NO_EVIDENCE","none"
+            else: v,ev="NO_EVIDENCE","none"
+            led.append({"file":f,"symbol":meta.get("qual",fn["name"]),"line":fn["line"],
+                        "platform":plat,"platform_reports":plats.get(plat,0) if plat else None,
+                        "verdict":v,"evidence":ev,"reachable":rch,"historical":h,
+                        "module":IM.get(f,"?")})
+    counts=Counter(r["verdict"] for r in led)
+    pmatrix=[]
+    for plat in sorted(set(list(plats)+[p for p in (_plat_of(m["path"]) for m in inv.get("modules",[])) if p])):
+        fns=[r for r in led if r["platform"]==plat]
+        pmatrix.append({"platform":plat,"reports":plats.get(plat,0),
+                        "functions":len(fns),
+                        "executed":sum(1 for r in fns if r["verdict"]=="EXECUTED"),
+                        "dormant_no_target":sum(1 for r in fns if r["verdict"]=="DORMANT_NO_TARGET"),
+                        "dormant_branch":sum(1 for r in fns if r["verdict"]=="DORMANT_BRANCH"),
+                        "dead":sum(1 for r in fns if r["verdict"]=="DEAD_UNREACHABLE"),
+                        "status":"NEVER_TARGETED" if plats.get(plat,0)==0 else "EXERCISED"})
+    jw(a.audit,"truth.json",{"counts":dict(counts),"ledger":led,"platform_matrix":pmatrix,
+        "symbol_collisions":collisions,"logs":logrows,"tags_seen":len(seen),
+        "emitters":len(emit),"reports":len(reps),"platforms":dict(plats),"modes":dict(modes),
+        "engines":dict(engines),"reports_without_engine":noengine,"report_defects":dict(defects),
+        "inventory_funcs":sum(len(m.get("funcs",[])) for m in inv.get("modules",[])),
+        "reach_rows":len(rc.get("rows",[])),"report_rows":reps})
+    with open(Path(a.audit)/"TRUTH.csv","w",newline="",encoding="utf-8") as fh:
+        wtr=csv.DictWriter(fh,fieldnames=["file","symbol","line","platform","platform_reports",
+                                          "verdict","evidence","reachable","historical","module"])
+        wtr.writeheader(); wtr.writerows(led)
+    print(f"[TRUTH] {dict(counts)}")
+    print(f"  reports={len(reps)} platforms={dict(plats)}")
+    print(f"  logs_with_tags={sum(1 for x in logrows if x['tag_hits'])}/{len(logrows)} tags={len(seen)} collisions={len(collisions)}")
+    print(f"  never-targeted platforms: {[p['platform'] for p in pmatrix if p['status']=='NEVER_TARGETED']}")
+
+PHASES["truth"]=truth
+if "truth" not in ORDER: ORDER.append("truth")
+
+
+# ---------------- REGISTER: full system register + frozen PH work items ----------------
+
+# ---------------- REGISTER v2: THE single full guide ----------------
+REWIRE = [
+ {"id":"RW-01","ph":"PH-01","sev":"CRIT","glob":"**/orchestrator/routes/api.py",
+  "rx":r'"funnel_status":\s*"attempted" if any\(l\.signal == "enterprise_security_wall"',
+  "done":"ale_funnel_status",
+  "desc":"funnel_status derived ONLY from enterprise_security_wall; never reads funnel_steps",
+  "proof":"api.py:1457; davidarchy 62916dc3 has 6 funnel_steps yet status=homepage_only",
+  "fix":"derive from len(funnel_steps) + basket/checkout state"},
+ {"id":"RW-02","ph":"PH-01","sev":"CRIT","glob":"**/leak_scan/l2_probe.py",
+  "rx":r'or url_after\.rstrip\("/"\) != product_url\.rstrip\("/"\)',
+  "done":"ale_atc_nav_guard",
+  "desc":"ATC proof: ANY navigation counts as add-to-cart success",
+  "proof":"PHIX 04:48:32 verified_items=1 on /cart/add 'Parameter Missing' error page",
+  "fix":"require cart-shaped URL AND no error markers; else reject"},
+ {"id":"RW-03","ph":"PH-01","sev":"HIGH","glob":"**/leak_scan/l2_probe.py",
+  "rx":r'or "cookiebot" in classes',"done":"ale_cky_context",
+  "desc":"cmp_context token list has no CookieYes (cky) marker",
+  "proof":"Pavers 11:13:29 cmp_context=False; DOM 11:14:04 shows cky-btn-accept/reject",
+  "fix":"add cky/cookieyes to cmp_context tokens"},
+ {"id":"RW-04","ph":"PH-01","sev":"HIGH","glob":"**/leak_scan/l2_probe.py",
+  "rx":r'"#CybotCookiebotDialogBodyButtonAccept"',"done":".cky-btn-accept",
+  "desc":"CMP fallback selector list has no CookieYes selector",
+  "proof":"Pavers consent denied -> ad_storage=denied -> 'No Pixel ID found' artefact",
+  "fix":"add .cky-btn-accept selectors + wait/retry for late CMP"},
+ {"id":"RW-05","ph":"PH-01","sev":"HIGH","glob":"**/leak_scan/l2_probe.py",
+  "rx":r'ATC pre-select skipped \(SFCC adds URL SKU directly\)',"done":"ale_platform_gate",
+  "desc":"SFCC-only pre-select skip logged/executed on EVERY platform",
+  "proof":"fires on Shopify phix/davidarchy/musthaveideas; PHIX Tier C returns 400",
+  "fix":"gate on platform==sfcc and confidence>=0.8; select variant on Shopify"},
+ {"id":"RW-06","ph":"PH-01","sev":"HIGH","glob":"**/leak_scan/l2_probe.py",
+  "rx":r'\["capi_events"\]\.append',"done":"ale_browser_beacons",
+  "desc":"capi_events populated from BROWSER captures then labelled server-side",
+  "proof":"Horace /tr=0 yet 'CAPI payloads captured: 3'; 73/116 reports mislabelled",
+  "fix":"rename to browser_tr_beacons; keep true CAPI config signals separate"},
+ {"id":"RW-07","ph":"PH-01","sev":"CRIT","glob":"**/leak_scan/l2_probe.py",
+  "rx":r'_k = \(_x\.get\("event"\), _x\.get\("event_id"\)\)',"done":"ale_norm_eid",
+  "desc":"dict event_id inside tuple key -> TypeError unhashable",
+  "proof":"l2_probe.py:2233 killed Camoufox AND Ghost for Horace 03:52",
+  "fix":"unwrap dict before building the tuple key"},
+ {"id":"RW-08","ph":"PH-02","sev":"CRIT","glob":"**/*.py",
+  "rx":r'graph\.facebook\.com/v(?:18|19|20|21|22|23|24)\.0',"done":None,"absent_done":True,
+  "desc":"expired Graph API version in source",
+  "proof":"v18 expired 2026-01-26, v19 expired 2026-05-21 (Meta version table)",
+  "fix":"pin v26.0"},
+ {"id":"RW-09","ph":"PH-02","sev":"CRIT","glob":"**/templates/shopify/customer_events.js.j2",
+  "rx":r'event_id:\s*event\.id',"done":"{eventID: event.id}","absent_done":True,
+  "desc":"event_id inside data object instead of fbq 4th argument",
+  "proof":"Meta dedup doc: eventID must be the 4th fbq track argument",
+  "fix":"move to 4th argument"},
+ {"id":"RW-10","ph":"PH-02","sev":"CRIT","glob":"**/templates/shopify/customer_events.js.j2",
+  "rx":r'analytics\.subscribe',"done":"fbq('init'",
+  "desc":"Shopify custom pixel has no fbq bootstrap and no fbq('init')",
+  "proof":"full template dump: raw block then analytics.subscribe only -> ReferenceError",
+  "fix":"prepend SDK loader + fbq('init', PIXEL_ID) via render context"},
+ {"id":"RW-11","ph":"PH-04","sev":"HIGH","glob":"**/orchestrator/dispatcher.py",
+  "rx":r'def plan_batches',"done":"ale_batches_wired",
+  "desc":"cost-aware batching exists but is never called",
+  "proof":"direct 730.8s/prospect x3 = 2192s > 2100s hard time_limit",
+  "fix":"wire plan_batches into dispatch; cap by measured cost, not count"},
+ {"id":"RW-12","ph":"PH-04","sev":"MED","glob":"**/utils/managed_tor.py",
+  "rx":r'def cleanup',"done":"ale_tor_finally",
+  "desc":"Tor cleanup exists but no deterministic teardown",
+  "proof":"no 'Cleanup complete' line in any run; relies on __del__",
+  "fix":"call cleanup() in finally of the probe lifecycle"},
+ {"id":"RW-13","ph":"PH-06","sev":"CRIT","glob":"**/orchestrator/scheduler.py",
+  "rx":r'def schedule_nightly_scan',"done":"beat_schedule",
+  "desc":"monitoring/alerting absent - stub only",
+  "proof":"celery inspect scheduled empty; no beat_schedule in report",
+  "fix":"build beat + nightly diff + alerts (ARR multiplier)"},
+ {"id":"RW-14","ph":"PH-01","sev":"MED","glob":"**/leak_scan/l2_tracking.py",
+  "rx":r'page\.total_estimated_spend\[1\]',"done":"ale_shadow_removed",
+  "desc":"shadow detect_attribution_gap crashes on page=None; local copy uses getattr",
+  "proof":"probe() calls detect_attribution_gap(None, out); local copy is superior",
+  "fix":"delete shadow or delegate to the local superior implementation"},
+ {"id":"RW-15","ph":"PH-07","sev":"MED","glob":"**/*.py",
+  "rx":r'LeakWarning|logging\.basicConfig',"done":"ale_log_dedupe",
+  "desc":"every log line emitted twice (WARNING+INFO)",
+  "proof":"267 double-logged messages measured by reconcile",
+  "fix":"single handler/propagation config"},
+]
+
+def register(a):
+    T=jl(a.audit,"truth.json"); D=jl(a.audit,"deep.json")
+    inv=jl(a.audit,"inventory.json"); wir=jl(a.audit,"wiring.json")
+    hyg=jl(a.audit,"hygiene.json"); env=jl(a.audit,"env.json")
+    tpl=jl(a.audit,"templates.json",[]); imp=jl(a.audit,"imports.json",[])
+    if not T: print("[REGISTER] run truth first"); return
+    led=T.get("ledger",[]); pm=T.get("platform_matrix",[])
+    caps=D.get("capabilities",{}); scale=D.get("scale",{}); seg=D.get("segmentation",{})
+    mf=D.get("mode_functions",{}); retired=D.get("retired",[])
+    cnt=T.get("counts",{}); N=max(1,T.get("reports",1))
+    by=lambda v:[r for r in led if r["verdict"]==v]
+    EX,RU,DD,BR,NT,UM=(by("EXECUTED"),by("REACHABLE_UNPROVEN"),by("DEAD_UNREACHABLE"),
+                       by("DORMANT_BRANCH"),by("DORMANT_NO_TARGET"),by("UNMEASURED_REACH"))
+    files=[str(p) for p in pyfiles(a.src)]
+    tplfiles=[str(p) for p in Path(a.src).rglob("*.j2")]
+    rw=[]
+    for it in REWIRE:
+        pool=tplfiles if it["glob"].endswith(".j2") else files
+        suffix=it["glob"].split("**/")[-1]
+        pat=re.compile(it["rx"]); hits=[]; done=False
+        for f in pool:
+            if "*" not in suffix and not f.replace("\\","/").endswith(suffix): continue
+            txt=rd(f)
+            if it["done"] and it["done"] in txt: done=True
+            for i,l in enumerate(txt.splitlines(),1):
+                if pat.search(l): hits.append(f"{f}:{i}")
+        if done: st="RESOLVED"
+        elif hits: st="OPEN"
+        elif it.get("absent_done"): st="RESOLVED"
+        else: st="ANCHOR_MOVED"
+        rw.append({**{k:it[k] for k in ("id","ph","sev","desc","proof","fix")},
+                   "status":st,"sites":hits[:4],"n_sites":len(hits)})
+    nopen=sum(1 for r in rw if r["status"]=="OPEN")
+    phs={}
+    for r in rw: phs.setdefault(r["ph"],[]).append(r)
+    L=["# SYSTEM REGISTER — single source of truth",
+       f"_generated {datetime.now().isoformat(timespec='seconds')}_","",
+       "## 1. What the system IS",
+       f"- modules **{len(inv.get('modules',[]))}** | functions **{T.get('inventory_funcs')}** | "
+       f"celery tasks **{len(wir.get('celery_tasks',[]))}** | routes **{len(wir.get('routes',[]))}** | "
+       f"cli **{len(wir.get('cli',[]))}** | dynamic-dispatch sites **{len(wir.get('dynamic_dispatch',[]))}**",
+       f"- templates **{len(tpl)}** | reports analysed **{T.get('reports')}** | "
+       f"env read-but-undeclared **{len(env.get('read_but_undeclared',[]))}**",
+       f"- engines observed: {T.get('engines')}",
+       f"- reports with no engine provenance: **{len(T.get('reports_without_engine',[]))}**",
+       f"- modes: {T.get('modes')}","",
+       "## 2. Verdict partition (must sum to inventory)",
+       f"EXECUTED **{len(EX)}** | REACHABLE_UNPROVEN **{len(RU)}** | DEAD_UNREACHABLE **{len(DD)}** | "
+       f"DORMANT_BRANCH **{len(BR)}** | DORMANT_NO_TARGET **{len(NT)}** | UNMEASURED_REACH **{len(UM)}** "
+       f"= **{len(EX)+len(RU)+len(DD)+len(BR)+len(NT)+len(UM)}**","",
+       f"symbol collisions repaired: {len(T.get('symbol_collisions',[]))} | "
+       f"mode coverage {seg.get('mode_coverage_pct')}% (niche {mf.get('niche')} / direct {mf.get('direct')} / both {mf.get('both')})","",
+       "## 3. EXECUTING (grouped by file)"]
+    g=defaultdict(list)
+    for r in EX: g[r["file"]].append(r["symbol"])
+    for f,s in sorted(g.items(),key=lambda x:-len(x[1])): L.append(f"- **{len(s)}** `{f}` — {', '.join(s[:12])}{' …' if len(s)>12 else ''}")
+    L+=["","## 4. DORMANT — capability that exists but has not run","",
+        f"### 4a. DORMANT_NO_TARGET ({len(NT)}) — platform never scanned; NOT dead"]
+    L+=[f"- `{r['file']}:{r['line']}` {r['symbol']} (platform={r.get('platform')})" for r in NT] or ["- none"]
+    L+=["",f"### 4b. DORMANT_BRANCH ({len(BR)}) — platform exercised, branch unhit"]
+    L+=[f"- `{r['file']}:{r['line']}` {r['symbol']}" for r in BR] or ["- none"]
+    L+=["",f"### 4c. REACHABLE_UNPROVEN ({len(RU)}) — reachable, needs a canary (grouped)"]
+    g2=defaultdict(int)
+    for r in RU: g2[r["file"]]+=1
+    L+=[f"- **{n}** `{f}`" for f,n in sorted(g2.items(),key=lambda x:-x[1])] or ["- none"]
+    L+=["",f"## 5. DEAD_UNREACHABLE ({len(DD)}) — human confirm, then archive/delete"]
+    L+=[f"- `{r['file']}:{r['line']}` {r['symbol']}" for r in DD] or ["- none"]
+    L+=["",f"## 6. UNMEASURED_REACH ({len(UM)}) — symbol missing from reach map"]
+    L+=[f"- `{r['file']}:{r['line']}` {r['symbol']}" for r in UM] or ["- none"]
+    L+=["","## 7. Multi-platform reality","","| platform | reports | fns | executed | no-target | branch | dead | status |","|---|---|---|---|---|---|---|---|"]
+    for p in pm: L.append(f"| {p['platform']} | {p['reports']} | {p['functions']} | {p['executed']} | {p['dormant_no_target']} | {p['dormant_branch']} | {p['dead']} | **{p['status']}** |")
+    L+=["","## 8. Capabilities (code-only evidence)"]
+    L+=[f"- {k}: **{v.get('verdict')}**" for k,v in caps.items()]
+    L+=["","## 9. REWIRE LEDGER — live anchor verification","",
+        f"**OPEN {nopen} / RESOLVED {sum(1 for r in rw if r['status']=='RESOLVED')} / ANCHOR_MOVED {sum(1 for r in rw if r['status']=='ANCHOR_MOVED')}**","",
+        "| id | phase | sev | status | sites | defect |","|---|---|---|---|---|---|"]
+    for r in rw: L.append(f"| {r['id']} | {r['ph']} | {r['sev']} | **{r['status']}** | {r['n_sites']} | {r['desc']} |")
+    L+=["","### Rewire detail"]
+    for r in rw:
+        L.append(f"- **{r['id']} [{r['status']}]** {r['desc']}")
+        L.append(f"  - proof: {r['proof']}")
+        L.append(f"  - action: {r['fix']}")
+        if r["sites"]: L.append(f"  - sites: {', '.join(r['sites'])}")
+    L+=["","## 10. Scale ceilings (measured, not claimed)","",
+        "| mode | tasks | prospects | mean s/prospect | max/task soft | max/task hard |","|---|---|---|---|---|---|"]
+    for m,s in scale.items():
+        L.append(f"| {m} | {s.get('tasks')} | {s.get('prospects')} | {s.get('mean_s_per_prospect','-')} | {s.get('max_prospects_soft_PROJECTION','-')} | {s.get('max_prospects_hard_PROJECTION','-')} |")
+    L+=["","## 11. Report defect prevalence"]
+    L+=[f"- {k}: **{v}/{N}** ({100*v//N}%)" for k,v in sorted(T.get("report_defects",{}).items(),key=lambda x:-x[1])]
+    L+=["","## 12. Retired capabilities (recoverable from git)"]
+    L+=[f"- `{r['path']}` deleted {r['deleted_in']} sigs={r.get('signatures')} — recover: `{r['recover']}`" for r in retired] or ["- none"]
+    L+=["","## 13. REMAINING PHASES (frozen IDs, status derived from evidence)",""]
+    def st(ph):
+        it=phs.get(ph,[]); o=sum(1 for r in it if r["status"]=="OPEN")
+        return f"{o} open / {len(it)} tracked" if it else "no tracked anchors"
+    L+=[f"### PH-01 Truth layer — {st('PH-01')}",
+        "Gate: no report may claim a missing event without a verified basket/checkout state.",
+        f"### PH-02 Fix-template correctness — {st('PH-02')}",
+        f"### PH-03 Measurement integrity — collisions {len(T.get('symbol_collisions',[]))}, reach delta {T.get('inventory_funcs',0)-T.get('reach_rows',0)}, mode coverage {seg.get('mode_coverage_pct')}%",
+        f"### PH-04 Operational hardening — {st('PH-04')}",
+        f"### PH-05 Activate dormant (NO build) — no_target {len(NT)}, branch {len(BR)}, reachable_unproven {len(RU)}",
+        f"### PH-06 Build monitoring/alerts — {st('PH-06')}; capability={caps.get('monitoring_sched',{}).get('verdict')}",
+        f"### PH-07 Hygiene/acquirer readiness — {st('PH-07')}; god_modules {len(hyg.get('god_modules',[]))}, long_fns {len(hyg.get('long_functions',[]))}, silent_excepts {len(hyg.get('silent_excepts',[]))}, schema_drift {len(hyg.get('schema_drift',[]))}",
+        "### PH-08 Revenue — external multiples only (Acquire.com median 3.9x profit / listed SaaS ~2.4x revenue)",
+        f"### PH-09 Security — capability={caps.get('auth_security',{}).get('verdict')}",
+        f"### PH-10 Tests/QA — tests_present={hyg.get('tests_present')}; regression suite must cover {len(EX)} executed functions",
+        f"### PH-11 Subscription/billing — capability={caps.get('billing_subscription',{}).get('verdict')}",
+        f"### PH-12 Hosting/scale — {st('PH-12')}; scale_batching={caps.get('scale_batching',{}).get('verdict')}, retired={len(retired)}","",
+        "## 14. Order of execution",
+        "PH-01 -> PH-02 -> PH-04 -> PH-05 -> PH-06 -> PH-09 -> PH-10 -> PH-11 -> PH-12 -> PH-07 -> PH-08",
+        "Every step re-runs truth/deep/register; EXECUTED must not regress."]
+    (Path(a.audit)/"REGISTER.md").write_text("\n".join(L),encoding="utf-8")
+    jw(a.audit,"register.json",{"rewire":rw,"open":nopen,"counts":cnt,
+        "partition_ok":len(EX)+len(RU)+len(DD)+len(BR)+len(NT)+len(UM)==T.get("inventory_funcs")})
+    print(f"[REGISTER] executing={len(EX)} dormant={len(BR)+len(NT)+len(RU)} dead={len(DD)} unmeasured={len(UM)}")
+    print(f"  REWIRE open={nopen} resolved={sum(1 for r in rw if r['status']=='RESOLVED')} moved={sum(1 for r in rw if r['status']=='ANCHOR_MOVED')} -> REGISTER.md (full guide)")
+
+PHASES["register"]=register
+if "register" not in ORDER: ORDER.append("register")
+
+
+# ---------------- DEEP: capabilities, retired code, both-mode behavior, scale ----------------
+DEEP_SIGS = {
+ "scale_batching": r"plan_batches|batch_size|chunk_size|max_pages|page_limit|pages_per|MAX_PAGES|verify_1000|fan_out|gather\(",
+ "multitenancy": r"tenant|org_id|workspace|account_id|enterprise|TENANT|scope_for|quota|per_user",
+ "billing_subscription": r"stripe|billing|subscription|plan_id|invoice|credits|pricing|checkout_session",
+ "auth_security": r"HTTPBearer|Authorization|Bearer|api_key|API_KEY|hmac|CORSMiddleware|rate_limit|Depends\(",
+ "monitoring_sched": r"beat_schedule|crontab\(|periodic_task|schedule_nightly|send_alert|monitor_job",
+ "persistence_pool": r"connection_pool|ConnectionPool|sqlite3|DATABASE_URL|DB_PATH|repository|save_job",
+ "outreach_send": r"RESEND_API_KEY|FROM_EMAIL|send_email|smtp|outreach",
+ "oauth_meta": r"META_APP_ID|META_APP_SECRET|META_REDIRECT_URI|ads_archive|access_token",
+ "self_improve": r"effectiveness|applied_weight|self_improve|tracker",
+}
+def _git(c, timeout=20):
+    import subprocess
+    try:
+        r=subprocess.run("git "+c, shell=True, capture_output=True, text=True, timeout=timeout)
+        return (r.stdout or "").strip()
+    except Exception:
+        return ""
+def deep(a):
+    # DEEP_V2 - code-only capability evidence, full-file scan, artifact-anchored modes
+    import subprocess
+    T=jl(a.audit,"truth.json"); IMP={r["file"]:r["verdict"] for r in jl(a.audit,"imports.json",[])}
+    ENV=set((jl(a.audit,"env.json").get("read_in_code") or {}).keys())
+    led=T.get("ledger",[]); EXEC={r["file"] for r in led if r["verdict"]=="EXECUTED"}
+    Q=_qual(a.src)
+    SIG={
+     "scale_batching": r"plan_batches|batch_size|chunk_size|max_pages|page_limit|pages_per|MAX_PAGES|fan_out|asyncio\.gather",
+     "multitenancy": r"tenant_id|org_id|workspace_id|account_id|scope_for|TENANT_SCOPES|\bquota\b|per_user_limit",
+     "billing_subscription": r"\bstripe\b|checkout_session|subscription_id|\bplan_id\b|invoice_id|billing_cycle",
+     "auth_security": r"HTTPBearer|CORSMiddleware|Depends\(|hmac\.|api_key|API_KEY|Authorization|rate_limit",
+     "monitoring_sched": r"beat_schedule|crontab\(|periodic_task|schedule_nightly|send_alert|monitor_job",
+     "persistence_pool": r"ConnectionPool|connection_pool|sqlite3\.|save_job|repository",
+     "outreach_send": r"send_email|smtplib|resend\.|RESEND_API_KEY|FROM_EMAIL",
+     "oauth_meta": r"ads_archive|META_APP_ID|META_APP_SECRET|META_REDIRECT_URI|oauth2|access_token",
+     "self_improve": r"self_improve|effectiveness|update_weight|record_outcome",
+    }
+    ENVKEY={"outreach_send":["RESEND_API_KEY","FROM_EMAIL"],
+            "oauth_meta":["META_APP_ID","META_APP_SECRET","META_REDIRECT_URI","META_AD_LIBRARY_TOKEN"],
+            "persistence_pool":["DB_PATH","DATABASE_URL"]}
+    QUOTED=re.compile(r"""('([^'\\]|\\.)*'|"([^"\\]|\\.)*")""")
+    spans=defaultdict(list)
+    for (f,l),m in Q.items(): spans[f].append((m["body_start"],m["end"],l))
+    emit=defaultdict(set)
+    for f in spans:
+        try: tree=ast.parse(rd(f))
+        except Exception: continue
+        for n in ast.walk(tree):
+            if isinstance(n,ast.Constant) and isinstance(n.value,str):
+                for tg in TRUTH_TAG.findall(n.value):
+                    for bs,en,dl in spans[f]:
+                        if bs<=n.lineno<=en: emit[tg].add((f,dl))
+    known=set(emit)
+    fams={}
+    for fam,sig in SIG.items():
+        rx=re.compile(sig); code=[]; prose=0
+        for f in sorted(spans):
+            for i,line in enumerate(rd(f).splitlines(),1):
+                if not rx.search(line): continue
+                if rx.search(QUOTED.sub('""',line)): code.append({"file":f,"line":i,"text":line.strip()[:110]})
+                else: prose+=1
+        envhit=[k for k in ENVKEY.get(fam,[]) if k in ENV]
+        files={h["file"] for h in code}
+        if not code and not envhit: v="ABSENT" if prose==0 else "PROSE_ONLY_NOT_A_CAPABILITY"
+        elif files & EXEC: v="PRESENT_ACTIVE"
+        elif any(IMP.get(f) in ("WIRED","ENTRYPOINT","DYNAMIC_OR_STRING_REF") for f in files): v="PRESENT_WIRED_DORMANT"
+        elif envhit: v="PRESENT_ENV_ONLY"
+        else: v="PRESENT_UNWIRED"
+        fams[fam]={"verdict":v,"code_hits":len(code),"prose_hits_discarded":prose,
+                   "env_keys":envhit,"files":sorted(files),"evidence":code[:12]}
+    retired=[]
+    paths=sorted({x for x in _git("log --diff-filter=D --name-only --pretty=format:").splitlines()
+                  if x.endswith(".py") and (x.startswith("src/") or x.startswith("scripts/")) and not Path(x).exists()})
+    for path in paths[:25]:
+        h=_git('log --diff-filter=D -1 --format=%H -- "'+path+'"')
+        if not h: continue
+        blob=_git('show '+h+'~1:"'+path+'"')[:200000]
+        sigs=[fam for fam,sig in SIG.items() if re.search(sig,QUOTED.sub('""',blob))]
+        retired.append({"path":path,"deleted_in":h[:12],"signatures":sigs,
+                        "recover":"git show "+h[:12]+'~1:"'+path+'"'})
+    RX_REC=re.compile(r"Task [\w.]+\[([0-9a-f-]+)\] received")
+    RX_OK=re.compile(r"Task [\w.]+\[([0-9a-f-]+)\] succeeded in ([\d.]+)s")
+    RX_JOB=re.compile(r"job_id['\"]?\s*[:=]\s*['\"]([^'\"]+)")
+    cand=[Path(x) for x in (a.logs or [])]+list(Path(".").glob("*.log"))+list(Path(".").glob("*.txt"))
+    if Path("logs").exists(): cand+=list(Path("logs").glob("*.log"))
+    if Path("AUDIT").exists(): cand+=list(Path("AUDIT").glob("*.log"))
+    niche=set(); direct=set(); modes={"niche":[],"direct":[],"unknown":[]}
+    cur=None; unseg=0; recv=0; segs=0; files_read=[]
+    for ps in dict.fromkeys(str(x) for x in cand):
+        pth=Path(ps)
+        if not pth.is_file(): continue
+        files_read.append(ps); cur=None
+        for line in rd(pth).splitlines():
+            m=RX_REC.search(line)
+            if m: recv+=1; cur={"task":m.group(1),"tags":set()}; continue
+            m=RX_OK.search(line)
+            if m and cur:
+                segs+=1; secs=float(m.group(2)); jm=RX_JOB.search(line); job=jm.group(1) if jm else None
+                n=0; em=None
+                if job:
+                    rs=(jl(Path(a.output)/job,"status.json").get("results") or [])
+                    n=len(rs); em=rs[0].get("evidence_mode") if rs else None
+                if em=="direct_live_probe": mode="direct"
+                elif em in ("live","snapshot"): mode="niche"
+                elif cur["tags"] & {"HYBRID","SOURCE"}: mode="niche"
+                elif cur["tags"] & {"GATE","DIRECT_POLICY"}: mode="direct"
+                else: mode="unknown"
+                modes[mode].append({"task":cur["task"],"job":job,"seconds":secs,"prospects":n,"evidence_mode":em})
+                tgt = niche if mode=="niche" else direct if mode=="direct" else set()
+                tgt.update(k for tg in cur["tags"] for k in emit.get(tg,()))
+                cur=None; continue
+            tgs=[tg for tg in TRUTH_TAG.findall(line) if tg in known]
+            if cur is not None: cur["tags"].update(tgs)
+            elif tgs and "MainProcess]" in line: unseg+=1
+    B=globals().get("BASELINE",{}); cel=B.get("celery",{}) if isinstance(B,dict) else {}
+    soft=cel.get("soft_time_limit",1800); hard=cel.get("time_limit",2100)
+    scale={}
+    for mode in ("niche","direct"):
+        rows=[r for r in modes[mode] if r["prospects"]]
+        if rows:
+            mean=sum(r["seconds"] for r in rows)/sum(r["prospects"] for r in rows)
+            scale[mode]={"tasks":len(modes[mode]),"prospects":sum(r["prospects"] for r in rows),
+                         "mean_s_per_prospect":round(mean,1),
+                         "max_prospects_soft_PROJECTION":int(soft//mean),
+                         "max_prospects_hard_PROJECTION":int(hard//mean)}
+        else: scale[mode]={"tasks":len(modes[mode]),"prospects":0}
+    rows=[{"file":f,"symbol":m["qual"],"line":l,"in_niche":(f,l) in niche,"in_direct":(f,l) in direct}
+          for (f,l),m in sorted(Q.items())]
+    with open(Path(a.audit)/"MODE_MATRIX.csv","w",newline="",encoding="utf-8") as fh:
+        wtr=csv.DictWriter(fh,fieldnames=["file","symbol","line","in_niche","in_direct"]); wtr.writeheader(); wtr.writerows(rows)
+    execfn=sum(1 for r in led if r["verdict"]=="EXECUTED")
+    uniq=len(niche|direct); cov=round(100*uniq/max(1,execfn),1)
+    jw(a.audit,"deep.json",{"version":"DEEP_V2","capabilities":fams,"retired":retired,"modes":modes,"scale":scale,
+        "segmentation":{"received_lines":recv,"segments_closed":segs,"unsegmented_worker_lines":unseg,
+                        "logs_read":files_read,"mode_functions":uniq,"executed_functions":execfn,
+                        "mode_coverage_pct":cov},
+        "mode_functions":{"niche":len(niche),"direct":len(direct),"both":len(niche&direct)}})
+    L=["# DEEP v2 - code-only capability evidence","",
+       "## Capabilities (prose matches discarded)","",
+       "| family | verdict | code hits | prose discarded | env keys |","|---|---|---|---|---|"]
+    for fam,d in fams.items():
+        L.append(f"| {fam} | **{d['verdict']}** | {d['code_hits']} | {d['prose_hits_discarded']} | {','.join(d['env_keys']) or '-'} |")
+    for fam,d in fams.items():
+        L.append(f"\n### {fam}: {d['verdict']}")
+        L += [f"- {h['file']}:{h['line']}  {h['text']}" for h in d["evidence"]] or ["- no code evidence"]
+    L+=["","## Retired capabilities (recoverable)"]
+    L+=[f"- {r['path']} (deleted {r['deleted_in']}) sigs={r['signatures']} recover: `{r['recover']}`" for r in retired] or ["- none"]
+    L+=["","## Mode behaviour","| mode | tasks | prospects | mean s/prospect | max/task soft |","|---|---|---|---|---|"]
+    for mode,s in scale.items():
+        L.append(f"| {mode} | {s['tasks']} | {s['prospects']} | {s.get('mean_s_per_prospect','-')} | {s.get('max_prospects_soft_PROJECTION','-')} |")
+    L+=["",f"Segmentation: received={recv} closed={segs} unsegmented_worker_lines={unseg}",
+        f"Mode coverage: {uniq}/{len(EXEC)} executed functions = {cov}%"]
+    (Path(a.audit)/"DEEP.md").write_text("\n".join(L),encoding="utf-8")
+    print(f"[DEEP-v2] caps={ {k:v['verdict'] for k,v in fams.items()} }")
+    print(f"  retired={len(retired)} | segments {segs}/{recv} received | unsegmented_worker_lines={unseg}")
+    print(f"  mode_funcs niche={len(niche)} direct={len(direct)} both={len(niche&direct)} coverage={cov}%")
+    print(f"  scale={scale}")
+
+PHASES["deep"]=deep
+if "deep" not in ORDER: ORDER.append("deep")
+
+
+# ---------------- FIX: guarded, anchored, idempotent implementation ----------------
+FIX_SPECS = [
+ {"id":"PH01-A","desc":"unwrap dict event_id inside the (event,event_id) tuple key",
+  "glob":"**/leak_scan/l2_probe.py","kind":"anchor_line_block",
+  "anchor":'_k = (_x.get("event"), _x.get("event_id"))',"done":"ale_norm_eid",
+  "block":[
+    "# ale_norm_eid: Meta may send event_id as a dict (Horace). Unwrap before the tuple key.",
+    '_eid = _x.get("event_id")',
+    "if isinstance(_eid, dict):",
+    '    _eid = _eid.get("eventID") or _eid.get("event_id") or _eid.get("eid") or _eid.get("id")',
+    "if _eid is not None and not isinstance(_eid, (str, int, float, bool)):",
+    '    _eid = json.dumps(_eid, sort_keys=True, separators=(",", ":"))',
+    '_k = (_x.get("event"), _eid)',
+  ]},
+ {"id":"PH01-B","desc":"CAPI mislabel -> browser beacons (73/116 reports)",
+  "glob":"**/outreach/templates/teardown.md.j2","kind":"literal",
+  "old":"- **Server-side (CAPI) payloads captured:**",
+  "new":"- **Browser pixel beacons (`/tr`) captured:**"},
+ {"id":"PH02-A","desc":"expired Graph v18-v24 -> v26.0 (modules)",
+  "glob":"**/*.py","kind":"regex",
+  "old":r"graph\.facebook\.com/v(?:18|19|20|21|22|23|24)\.0",
+  "new":"graph.facebook.com/v26.0"},
+ {"id":"PH02-A2","desc":"expired Graph in templates","glob":"**/*.j2","kind":"regex",
+  "old":r"graph\.facebook\.com/v(?:18|19|20|21|22|23|24)\.0",
+  "new":"graph.facebook.com/v26.0"},
+ {"id":"PH02-A3","desc":"expired Graph version constant","glob":"**/ingest/*.py","kind":"regex",
+  "old":r"""(?P<q>["'])v(?:18|19|20|21|22|23|24)\.0(?P=q)""","new":'"v26.0"'},
+ {"id":"PH02-B","desc":"eventID must be fbq 4th arg (42/116 reports)",
+  "glob":"**/templates/shopify/customer_events.js.j2","kind":"fbq_eventid"},
+ {"id":"B2-1","desc":"ATC proof: cart tokens in URL PATH only",
+  "glob":"**/leak_scan/l2_probe.py","kind":"anchor_line_block",
+  "anchor":'if 200 <= status < 400 and any(k in u for k in ("add", "cart", "basket", "item")):',
+  "done":"ale_atc_path_gate",
+  "block":[
+    '_u_path = urlparse(resp.url or "").path.lower()  # ale_atc_path_gate',
+    'if 200 <= status < 400 and any(k in _u_path for k in ("/cart", "/basket", "/bag", "/trolley", "/checkout", "add-to-cart", "add_to_cart")):',
+  ]},
+ {"id":"B2-2","desc":"candidates: drop nav slugs and known subpages",
+  "glob":"**/leak_scan/l2_probe.py","kind":"anchor_line_block",
+  "anchor":'clean = f"{p.scheme}://{p.netloc}{p.path}"',
+  "done":"ale_cand_filter",
+  "block":[
+    "# ale_cand_filter: /products/<nav-slug> is navigation, not a product.",
+    '_segs = [s for s in p.path.lower().rstrip("/").split("/") if s]',
+    '_tail = _segs[-1] if _segs else ""',
+    'if _tail in ("cart","basket","bag","checkout","contact-us","contact","christmas","kitchen",',
+    '             "cleaning","garden-and-outdoor","best-sellers","money-savers","new-arrivals",',
+    '             "storage","mymhi","collections","search","account","wishlist","pages","blogs"):',
+    '    continue',
+    'if any(s in ("questions","reviews","size-guide","faq") for s in _segs):',
+    '    continue',
+    'clean = f"{p.scheme}://{p.netloc}{p.path}" + (f"?{p.query}" if p.query else "")',
+    '_ident = p.netloc + p.path.lower().rstrip("/")',
+  ]},
+ {"id":"B2-3","desc":"dedup by path identity, keep query for navigation",
+  "glob":"**/leak_scan/l2_probe.py","kind":"anchor_line_block",
+  "anchor":'if clean.rstrip("/") == base_url.rstrip("/") or clean in seen:',
+  "done":"or _ident in seen:",
+  "block":['if clean.rstrip("/") == base_url.rstrip("/") or _ident in seen:']},
+ {"id":"B2-4","desc":"store path identity",
+  "glob":"**/leak_scan/l2_probe.py","kind":"anchor_line_block",
+  "anchor":'seen.add(clean)',"done":"seen.add(_ident)",
+  "block":['seen.add(_ident)']},
+]
+
+def _fbq_fix(text):
+    out=[]; i=0; n=0
+    rx=re.compile(r"fbq\(\s*'track'\s*,\s*'([A-Za-z]+)'\s*,\s*\{", re.S)
+    while True:
+        m=rx.search(text,i)
+        if not m: out.append(text[i:]); break
+        j=m.end(); depth=1
+        while j<len(text) and depth:
+            if text[j]=="{": depth+=1
+            elif text[j]=="}": depth-=1
+            j+=1
+        body=text[m.end():j-1]
+        if "event_id" not in body:
+            out.append(text[i:j]); i=j; continue
+        nb=re.sub(r",?\s*event_id\s*:\s*event\.id\s*,?", "", body).rstrip().rstrip(",")
+        tail="\n}, {eventID: event.id}" if "\n" in nb else "}, {eventID: event.id}"
+        out.append(text[i:m.start()]); out.append(text[m.start():m.end()]+nb+tail); i=j; n+=1
+    return "".join(out), n
+
+def fix(a):
+    apply = "--apply" in sys.argv
+    root=Path(a.src); rows=[]; changed={}
+    for spec in FIX_SPECS:
+        hits=0; skipped=0; already=0
+        for p in sorted(root.glob(spec["glob"])):
+            if any(s in p.parts for s in ("__pycache__",".venv")): continue
+            t=changed.get(str(p), rd(p)); orig=t
+            if spec["kind"]=="literal":
+                if spec["new"] in t and spec["old"] not in t: already+=1; continue
+                if spec["old"] not in t: skipped+=1; continue
+                t=t.replace(spec["old"],spec["new"]); hits+=1
+            elif spec["kind"]=="regex":
+                if not re.search(spec["old"],t):
+                    already+=1 if spec["new"] in t else 0
+                    skipped+=0 if spec["new"] in t else 1
+                    continue
+                t=re.sub(spec["old"],spec["new"],t); hits+=1
+            elif spec["kind"]=="anchor_indent":
+                if spec["done"] in t: already+=1; continue
+                lines=t.splitlines(keepends=True); idx=None
+                for k,l in enumerate(lines):
+                    if spec["anchor"] in l and not l.lstrip().startswith("#"): idx=k; break
+                if idx is None: skipped+=1; continue
+                ind=re.match(r"[ \t]*",lines[idx]).group(0)
+                lines[idx]=ind+spec["rewrite"]+"\n"
+                lines.insert(idx,"".join(ind+x+"\n" for x in spec["insert"]))
+                t="".join(lines); hits+=1
+            elif spec["kind"]=="anchor_line_block":
+                if spec["done"] in t: already+=1; continue
+                lines=t.splitlines(keepends=True); idx=None
+                for k,l in enumerate(lines):
+                    if spec["anchor"] in l and not l.lstrip().startswith("#"): idx=k; break
+                if idx is None: skipped+=1; continue
+                ind=re.match(r"[ \t]*",lines[idx]).group(0)
+                lines[idx]="".join(ind+x+"\n" for x in spec["block"])
+                t="".join(lines); hits+=1
+            elif spec["kind"]=="fbq_eventid":
+                if "{eventID: event.id}" in t: already+=1; continue
+                t,k=_fbq_fix(t)
+                hits+=1 if k else 0; skipped+=0 if k else 1
+            if t!=orig: changed[str(p)]=t
+        rows.append({"id":spec["id"],"desc":spec["desc"],"files_changed":hits,
+                     "already":already,"anchor_absent":skipped})
+    bad=[]
+    for f,t in changed.items():
+        if f.endswith(".py"):
+            try: ast.parse(t)
+            except SyntaxError as e: bad.append((f,str(e)))
+    if bad:
+        print("[FIX] SYNTAX GATE FAILED - nothing written:")
+        for f,e in bad: print("   ",f,e)
+        return
+    print(f"[FIX] mode={'APPLY' if apply else 'DRY-RUN'}  files touched={len(changed)}")
+    for r in rows:
+        print(f"  {r['id']:9} changed={r['files_changed']} already={r['already']} anchor_absent={r['anchor_absent']}  {r['desc']}")
+    if apply and changed:
+        for f,t in changed.items(): Path(f).write_text(t,encoding="utf-8")
+        print(f"[FIX] WROTE {len(changed)} files. rollback: git checkout -- src/")
+    elif changed:
+        import difflib
+        for f,t in list(changed.items())[:6]:
+            d=list(difflib.unified_diff(rd(f).splitlines(),t.splitlines(),
+                   fromfile=f,tofile=f+" (proposed)",lineterm="",n=1))
+            print("\n".join(d[:26]))
+    jw(a.audit,"fix_log.json",{"mode":"apply" if apply else "dry","rows":rows,"files":sorted(changed)})
+
+PHASES["fix"]=fix
+if "fix" not in ORDER: ORDER.append("fix")
 
 if __name__ == "__main__": main()
