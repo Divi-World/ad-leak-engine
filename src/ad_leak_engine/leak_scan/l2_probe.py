@@ -1193,7 +1193,7 @@ navigator.permissions.query = (parameters) => (
         cmp_context = (
             any(t in ("required only", "let me choose", "reject all", "manage preferences") for t in texts)
             or "onetrust" in classes or "cookie-setting-link" in classes
-            or "cookiebot" in classes
+            or "cookiebot" in classes or "cky" in classes or "cookieyes" in classes  # ale_cky_context
             or any(_v in classes for _v in (
                 "didomi", "usercentrics", "trustarc", "truste", "quantcast", "qc-cmp",
                 "osano", "complianz", "cmplz", "borlabs", "iubenda", "termly",
@@ -1254,6 +1254,8 @@ navigator.permissions.query = (parameters) => (
             for sel in ("#onetrust-accept-btn-handler",
                         "#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll",
                         "#CybotCookiebotDialogBodyButtonAccept",
+                        "button.cky-btn-accept", ".cky-btn-accept",
+                        "#shopify-pc__banner__btn-accept",
                         "#didomi-notice-agree-button",
                         "[data-testid='uc-accept-all-button']",
                         "#truste-consent-button",
@@ -2226,15 +2228,17 @@ navigator.permissions.query = (parameters) => (
             merged.get("fbq_events_observed", []) + enriched.get("fbq_events_observed", [])
         ))
 
-        _seen_eid = {(x.get("event"), x.get("event_id"))
+        def _eidk(v):  # ale_eid_norm_def
+            if isinstance(v, dict):
+                v = v.get("eventID") or v.get("event_id") or v.get("eid") or v.get("id")
+            if v is not None and not isinstance(v, (str, int, float, bool)):
+                v = json.dumps(v, sort_keys=True, separators=(",", ":"))
+            return v
+        _seen_eid = {(x.get("event"), _eidk(x.get("event_id")))
                      for x in merged.get("fbq_events_with_event_id", [])}
         for _x in enriched.get("fbq_events_with_event_id", []):
             # ale_norm_eid: Meta may send event_id as a dict (Horace). Unwrap before the tuple key.
-            _eid = _x.get("event_id")
-            if isinstance(_eid, dict):
-                _eid = _eid.get("eventID") or _eid.get("event_id") or _eid.get("eid") or _eid.get("id")
-            if _eid is not None and not isinstance(_eid, (str, int, float, bool)):
-                _eid = json.dumps(_eid, sort_keys=True, separators=(",", ":"))
+            _eid = _eidk(_x.get("event_id"))  # ale_eid_norm_shared
             _k = (_x.get("event"), _eid)
             if _k not in _seen_eid:
                 _seen_eid.add(_k)
@@ -2484,6 +2488,13 @@ navigator.permissions.query = (parameters) => (
                     # Guard against javascript:, mailto:, anchor-only hrefs
                     if not full.startswith(("http://", "https://")):
                         continue
+                    _p = urlparse(full).path.lower()  # ale_cart_url_guard
+                    if any(b in _p for b in ("/collections/", "/products/", "/product/", "/pages/", "/blogs/", "/search")):
+                        continue
+                    if any(_p.endswith(e) or (e + ".") in _p or (e + "/") in _p for e in ("/cart/add", "/cart/update", "/cart/change", "/cart/clear", "/add-to-cart", "/basket-api", "/cart.js", "/cart.data")):
+                        continue
+                    if not any(t in _p for t in ("/cart", "/basket", "/bag", "/trolley", "/checkout")):
+                        continue
                     return full
             except Exception:
                 continue
@@ -2526,14 +2537,13 @@ navigator.permissions.query = (parameters) => (
                 return self._mw(page, """() => {
                     const sels = ['[data-cart-count]','.cart-count','.js-cart-count',
                                   '.basket-count','.minicart-quantity',
-                                  '[data-testid*="cart-count"]','[data-testid*="basket-count"]',
-                                  '[aria-label*="basket"]','[aria-label*="cart"]'];
+                                  '[data-testid*="cart-count"]','[data-testid*="basket-count"]'];  // ale_cart_count_guard
                     for (const s of sels) {
                         const el = document.querySelector(s);
                         if (!el) continue;
                         const t = (el.textContent || '').trim();
                         const m = t.match(/\\d+/);
-                        if (m) return parseInt(m[0], 10);
+                        if (m) { const n = parseInt(m[0], 10); const junk = t.split('').filter(c => '0123456789() '.indexOf(c) === -1).length; if (junk === 0 && n <= 999) return n; }  // ale_cart_count_guard
                     }
                     return null;
                 }""")
@@ -2694,8 +2704,8 @@ navigator.permissions.query = (parameters) => (
             try:
                 with page.expect_response(
                     lambda r: r.request.method in ("POST", "PUT")
-                              and any(k in r.url.lower() for k in ("add", "cart", "basket", "item"))
-                              and "challenges" not in r.url.lower(),
+                              and any(k in urlparse(r.url).path.lower() for k in ("/cart", "/basket", "/bag", "/trolley", "/checkout", "add-to-cart", "add_to_cart"))
+                              and "challenges" not in r.url.lower(),  # ale_wait_path
                     timeout=10000,
                 ) as resp_info:
                     _dispatch_click(btn)
@@ -2718,6 +2728,10 @@ navigator.permissions.query = (parameters) => (
             "button[data-testid*='add-to-cart']",
             "button[data-testid*='add-to-basket']",
             "button[data-testid*='add-to-bag']",
+            "#product-addtocart-button", "button.action.tocart",
+            "#form-action-addToCart", "[data-button-type='add-cart']",
+            "form.variations_form button.single_add_to_cart_button",
+            "button[name='checkout']",
         ]
         for sel in explicit_selectors:
             try:
@@ -2731,8 +2745,8 @@ navigator.permissions.query = (parameters) => (
             try:
                 with page.expect_response(
                     lambda r: r.request.method in ("POST", "PUT")
-                              and any(k in r.url.lower() for k in ("add", "cart", "basket", "item"))
-                              and "challenges" not in r.url.lower(),
+                              and any(k in urlparse(r.url).path.lower() for k in ("/cart", "/basket", "/bag", "/trolley", "/checkout", "add-to-cart", "add_to_cart"))
+                              and "challenges" not in r.url.lower(),  # ale_wait_path
                     timeout=8000,
                 ) as resp_info:
                     _dispatch_click(btn)
@@ -2758,6 +2772,8 @@ navigator.permissions.query = (parameters) => (
                     if (NEG_RE.test(t)) return;
                     if (!(el.offsetWidth || el.offsetHeight)) return;
                     if (el.disabled) return;
+                    const _ctx = (((el.className||'')+'') + ' ' + (((el.parentElement||{}).className||'')+''));  // ale_upsell_guard
+                    if (/upsell|cross-?sell|recommend|related|carousel|frequently|add-?on/i.test(_ctx)) return;
                     el.setAttribute('data-adleak-atc', '1');
                 });
                 return document.querySelectorAll('[data-adleak-atc="1"]').length;
@@ -2783,8 +2799,8 @@ navigator.permissions.query = (parameters) => (
                     try:
                         with page.expect_response(
                             lambda r: r.request.method in ("POST", "PUT")
-                                      and any(k in r.url.lower() for k in ("add", "cart", "basket", "item"))
-                                      and "challenges" not in r.url.lower(),
+                                      and any(k in urlparse(r.url).path.lower() for k in ("/cart", "/basket", "/bag", "/trolley", "/checkout", "add-to-cart", "add_to_cart"))
+                                      and "challenges" not in r.url.lower(),  # ale_wait_path_cd
                             timeout=8000,
                         ) as resp_info:
                             _dispatch_click(btn)
@@ -2831,8 +2847,8 @@ navigator.permissions.query = (parameters) => (
                     try:
                         with page.expect_response(
                             lambda r: r.request.method in ("POST", "PUT")
-                                      and any(k in r.url.lower() for k in ("add", "cart", "basket", "item"))
-                                      and "challenges" not in r.url.lower(),
+                                      and any(k in urlparse(r.url).path.lower() for k in ("/cart", "/basket", "/bag", "/trolley", "/checkout", "add-to-cart", "add_to_cart"))
+                                      and "challenges" not in r.url.lower(),  # ale_wait_path_cd
                             timeout=8000,
                         ) as resp_info:
                             _dispatch_click(btn)
@@ -4649,9 +4665,9 @@ navigator.permissions.query = (parameters) => (
                     and (out.get("has_event_data") or out.get("detected_pixel_id"))
                     and not out.get("blocked_status")):
                 _v = []
-                if detect_missing_add_to_cart(out):
+                if (out.get("items_added_verified") or 0) > 0 and detect_missing_add_to_cart(out):  # ale_gate_atc
                     _v.append({"signal": "browser_add_to_cart_missing", "severity": 0.70})
-                if detect_missing_initiate_checkout(out):
+                if (out.get("items_added_verified") or 0) > 0 and detect_missing_initiate_checkout(out):  # ale_gate_ic
                     _v.append({"signal": "browser_initiate_checkout_missing", "severity": 0.70})
                 if detect_capi_dedup_failure(out):
                     _v.append({"signal": "capi_browser_dedup_gap", "severity": 0.75})

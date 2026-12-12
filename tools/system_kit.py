@@ -1434,6 +1434,12 @@ FIX_SPECS = [
   "new":"task_track_started=True,"+'\n    worker_redirect_stdouts=False,\n    worker_hijack_root_logger=False,'},
 ]
 
+FIX_SPECS += [{'id': 'B6-1', 'desc': 'ATC wait predicate: cart tokens in URL PATH only', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'ale_wait_path', 'old': '                              and any(k in r.url.lower() for k in ("add", "cart", "basket", "item"))\n                              and "challenges" not in r.url.lower(),', 'new': '                              and any(k in urlparse(r.url).path.lower() for k in ("/cart", "/basket", "/bag", "/trolley", "/checkout", "add-to-cart", "add_to_cart"))\n                              and "challenges" not in r.url.lower(),  # ale_wait_path'}, {'id': 'B6-2', 'desc': 'funnel_status derived from funnel_steps (RW-01)', 'glob': '**/orchestrator/routes/api.py', 'kind': 'literal', 'done': 'ale_funnel_status', 'old': '                    "funnel_status": "attempted" if any(l.signal == "enterprise_security_wall" for l in leaks) else "homepage_only",', 'new': '                    "funnel_status": ("checkout_reached" if any(s.get("status") == "checkout_clicked" and s.get("success") for l in leaks for s in ((getattr(l, "evidence", {}) or {}).get("funnel_steps") or [])) else "basket_built" if any(s.get("status") == "basket_built" and s.get("success") for l in leaks for s in ((getattr(l, "evidence", {}) or {}).get("funnel_steps") or [])) else "attempted" if any((getattr(l, "evidence", {}) or {}).get("funnel_steps") for l in leaks) or any(l.signal == "enterprise_security_wall" for l in leaks) else "homepage_only"),  # ale_funnel_status'}, {'id': 'B6-3', 'desc': 'CookieYes in cmp_context (RW-03)', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'ale_cky_context', 'old': '            or "cookiebot" in classes', 'new': '            or "cookiebot" in classes or "cky" in classes or "cookieyes" in classes  # ale_cky_context'}, {'id': 'B6-4', 'desc': 'CookieYes + Shopify-native accept selectors (RW-04)', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': '.cky-btn-accept', 'old': '                        "#CybotCookiebotDialogBodyButtonAccept",', 'new': '                        "#CybotCookiebotDialogBodyButtonAccept",\n                        "button.cky-btn-accept", ".cky-btn-accept",\n                        "#shopify-pc__banner__btn-accept",'}, {'id': 'B6-5', 'desc': 'Tier B: Magento/BigCommerce/Woo/Shopify-pay selectors', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': '#product-addtocart-button', 'old': '            "button[data-testid*=\'add-to-bag\']",', 'new': '            "button[data-testid*=\'add-to-bag\']",\n            "#product-addtocart-button", "button.action.tocart",\n            "#form-action-addToCart", "[data-button-type=\'add-cart\']",\n            "form.variations_form button.single_add_to_cart_button",\n            "button[name=\'checkout\']",'}, {'id': 'B6-6', 'desc': 'ATC-missing claim requires verified basket', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'ale_gate_atc', 'old': '                if detect_missing_add_to_cart(out):', 'new': '                if (out.get("items_added_verified") or 0) > 0 and detect_missing_add_to_cart(out):  # ale_gate_atc'}, {'id': 'B6-7', 'desc': 'IC-missing claim requires verified basket', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'ale_gate_ic', 'old': '                if detect_missing_initiate_checkout(out):', 'new': '                if (out.get("items_added_verified") or 0) > 0 and detect_missing_initiate_checkout(out):  # ale_gate_ic'}]
+
+FIX_SPECS += [{'id': 'B7-1', 'desc': 'eid normaliser defined once; seed set uses it', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'ale_eid_norm_def', 'old': '        _seen_eid = {(x.get("event"), x.get("event_id"))\n                     for x in merged.get("fbq_events_with_event_id", [])}', 'new': '        def _eidk(v):  # ale_eid_norm_def\n            if isinstance(v, dict):\n                v = v.get("eventID") or v.get("event_id") or v.get("eid") or v.get("id")\n            if v is not None and not isinstance(v, (str, int, float, bool)):\n                v = json.dumps(v, sort_keys=True, separators=(",", ":"))\n            return v\n        _seen_eid = {(x.get("event"), _eidk(x.get("event_id")))\n                     for x in merged.get("fbq_events_with_event_id", [])}'}, {'id': 'B7-2', 'desc': 'merge key uses the SAME normaliser', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'ale_eid_norm_shared', 'old': '            _eid = _x.get("event_id")\n            if isinstance(_eid, dict):\n                _eid = _eid.get("eventID") or _eid.get("event_id") or _eid.get("eid") or _eid.get("id")\n            if _eid is not None and not isinstance(_eid, (str, int, float, bool)):\n                _eid = json.dumps(_eid, sort_keys=True, separators=(",", ":"))', 'new': '            _eid = _eidk(_x.get("event_id"))  # ale_eid_norm_shared'}, {'id': 'B7-3', 'desc': 'cart URL must be a cart PAGE', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'ale_cart_url_guard', 'old': '                    if not full.startswith(("http://", "https://")):\n                        continue\n                    return full', 'new': '                    if not full.startswith(("http://", "https://")):\n                        continue\n                    _p = urlparse(full).path.lower()  # ale_cart_url_guard\n                    if any(b in _p for b in ("/collections/", "/products/", "/product/", "/pages/", "/blogs/", "/search")):\n                        continue\n                    if any(_p.endswith(e) or (e + ".") in _p or (e + "/") in _p for e in ("/cart/add", "/cart/update", "/cart/change", "/cart/clear", "/add-to-cart", "/basket-api", "/cart.js", "/cart.data")):\n                        continue\n                    if not any(t in _p for t in ("/cart", "/basket", "/bag", "/trolley", "/checkout")):\n                        continue\n                    return full'}, {'id': 'B7-4', 'desc': 'Tier C+D wait predicate: PATH only', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'ale_wait_path_cd', 'old': '                                      and any(k in r.url.lower() for k in ("add", "cart", "basket", "item"))\n                                      and "challenges" not in r.url.lower(),', 'new': '                                      and any(k in urlparse(r.url).path.lower() for k in ("/cart", "/basket", "/bag", "/trolley", "/checkout", "add-to-cart", "add_to_cart"))\n                                      and "challenges" not in r.url.lower(),  # ale_wait_path_cd'}, {'id': 'B7-5', 'desc': 'Tier C: never click upsell/related ADD (LANX wrong product)', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'ale_upsell_guard', 'old': "                    if (el.disabled) return;\n                    el.setAttribute('data-adleak-atc', '1');", 'new': "                    if (el.disabled) return;\n                    const _ctx = (((el.className||'')+'') + ' ' + (((el.parentElement||{}).className||'')+''));  // ale_upsell_guard\n                    if (/upsell|cross-?sell|recommend|related|carousel|frequently|add-?on/i.test(_ctx)) return;\n                    el.setAttribute('data-adleak-atc', '1');"}]
+
+FIX_SPECS += [{'id': 'B8-1', 'desc': 'scope_note: remove false homepage-only claim', 'glob': '**/leak_scan/l2_tracking.py', 'kind': 'literal', 'done': 'ale_scope_truth', 'old': '            scope_note = "Server-Side CAPI events (Purchase/AddToCart) typically fire on Checkout/Confirmation pages. Since this audit covers the Homepage only, CAPI status is inferred as \'Unverified\' unless static bundle analysis confirms its presence."', 'new': '            scope_note = "Server-Side CAPI events (Purchase/AddToCart) typically fire on Checkout/Confirmation pages. Browser telemetry cannot observe server events, so CAPI status is \'Unverified\' unless static bundle analysis or Meta Events Manager confirms its presence.  # ale_scope_truth"'}, {'id': 'B8-2', 'desc': 'ranked leak: ATC claim requires verified basket', 'glob': '**/leak_scan/l2_tracking.py', 'kind': 'literal', 'done': 'ale_leak_gate_atc', 'old': "                ('browser_add_to_cart_missing', detect_missing_add_to_cart(_tl), 0.70,", 'new': "                ('browser_add_to_cart_missing', (_tl.get('items_added_verified') or 0) > 0 and detect_missing_add_to_cart(_tl), 0.70,  # ale_leak_gate_atc"}, {'id': 'B8-3', 'desc': 'ranked leak: IC claim requires verified basket', 'glob': '**/leak_scan/l2_tracking.py', 'kind': 'literal', 'done': 'ale_leak_gate_ic', 'old': "                ('browser_initiate_checkout_missing', detect_missing_initiate_checkout(_tl), 0.70,", 'new': "                ('browser_initiate_checkout_missing', (_tl.get('items_added_verified') or 0) > 0 and detect_missing_initiate_checkout(_tl), 0.70,  # ale_leak_gate_ic"}, {'id': 'B8-4', 'desc': 'cart count: drop aria-label selectors (vakumar 70 bug)', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'ale_cart_count_guard', 'old': '                                  \'[data-testid*="cart-count"]\',\'[data-testid*="basket-count"]\',\n                                  \'[aria-label*="basket"]\',\'[aria-label*="cart"]\'];', 'new': '                                  \'[data-testid*="cart-count"]\',\'[data-testid*="basket-count"]\'];  // ale_cart_count_guard'}, {'id': 'B8-5', 'desc': 'cart count: value must BE a count, bounded 0-999', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'junk === 0', 'old': '                        if (m) return parseInt(m[0], 10);', 'new': "                        if (m) { const n = parseInt(m[0], 10); const junk = t.split('').filter(c => '0123456789() '.indexOf(c) === -1).length; if (junk === 0 && n <= 999) return n; }  // ale_cart_count_guard"}]
+
 def _fbq_fix(text):
     out=[]; i=0; n=0
     rx=re.compile(r"fbq\(\s*'track'\s*,\s*'([A-Za-z]+)'\s*,\s*\{", re.S)
@@ -1635,5 +1641,508 @@ def commerce(a):
 
 PHASES["commerce"]=commerce
 if "commerce" not in ORDER: ORDER.append("commerce")
+
+
+# ---------------- COORD: read-only artifact coordinate audit ----------------
+
+
+
+# ---------------- CENSUS: full-knowledge map + coordinate gate + contracts + impact ----------------
+CENSUS_KEYS = ("event_id","eventID","eid","id","capi_events","fbq_events_with_event_id",
+               "fbq_events_observed","items_added_verified","basket_state","funnel_steps",
+               "per_pixel","pixel_census","detected_pixel_id","has_add_to_cart",
+               "has_initiate_checkout","has_purchase_event","has_shared_event_id",
+               "consent_at_gate","payment_stage","fulfilment_result","boundary_evidence")
+
+def _csyms(a):
+    S={}; byname=defaultdict(list); trees={}
+    for p in pyfiles(a.src):
+        f=str(p).replace("\\","/")
+        try: tree=ast.parse(rd(p))
+        except Exception: continue
+        trees[f]=tree
+        for n in ast.walk(tree):
+            if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                m={"line":n.lineno,"end":getattr(n,"end_lineno",n.lineno) or n.lineno,
+                   "body":(n.body[0].lineno if n.body else n.lineno),"node":n,
+                   "entry":any(re.search(r"\.(task|get|post|put|delete|patch|route|command)\b|shared_task",
+                                         ast.unparse(d)) for d in n.decorator_list)}
+                S[(f,n.name,n.lineno)]=m; byname[n.name].append((f,n.name,n.lineno))
+    return S,byname,trees
+
+def _cgate(a,S):
+    inv=jl(a.audit,"inventory.json"); hist=jl(a.audit,"dead.json"); rc=jl(a.audit,"reach.json")
+    live={(f,l) for (f,n,l) in S}
+    def chk(rows,fk,lk):
+        ok=miss=0
+        for r in rows:
+            f=str(r.get(fk,"")).replace("\\","/"); l=r.get(lk)
+            if not f or not isinstance(l,int): continue
+            if (f,l) in live: ok+=1
+            else: miss+=1
+        return ok,miss
+    ifuncs=[{"file":m["path"],"line":fn.get("line")} for m in inv.get("modules",[]) for fn in m.get("funcs",[])]
+    io,im=chk(ifuncs,"file","line"); ho,hm=chk(hist.get("ledger",[]),"file","line")
+    ro,rm=chk(rc.get("rows",[]),"file","line")
+    return {"inventory":{"aligned":io,"stale":im},"ledger":{"aligned":ho,"stale":hm},
+            "reach":{"aligned":ro,"stale":rm},"pass":(im==0 and hm==0 and rm==0)}
+
+def _contracts(trees,S):
+    W=defaultdict(list); Rd=defaultdict(list)
+    def owner(f,ln):
+        best=None
+        for (ff,n,l),m in S.items():
+            if ff==f and m["line"]<=ln<=m["end"]:
+                if best is None or m["line"]>best[1]: best=(n,m["line"])
+        return best[0] if best else "<module>"
+    for f,tree in trees.items():
+        for n in ast.walk(tree):
+            if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.args:
+                k=n.args[0]
+                if isinstance(k,ast.Constant) and isinstance(k.value,str) and k.value in CENSUS_KEYS:
+                    tag=f"{f}:{n.lineno} {owner(f,n.lineno)}"
+                    (W if n.func.attr in ("setdefault","pop") else Rd)[k.value].append(tag)
+            if isinstance(n,ast.Subscript) and isinstance(n.slice,ast.Constant) and isinstance(n.slice.value,str):
+                key=n.slice.value
+                if key in CENSUS_KEYS:
+                    tag=f"{f}:{n.lineno} {owner(f,n.lineno)}"
+                    (W if isinstance(n.ctx,ast.Store) else Rd)[key].append(tag)
+    return W,Rd
+
+def _hazards(trees,S):
+    H=[]
+    for f,tree in trees.items():
+        for n in ast.walk(tree):
+            elts=[]
+            if isinstance(n,ast.SetComp): elts=[n.elt]
+            elif isinstance(n,ast.Set): elts=list(n.elts)
+            elif isinstance(n,ast.Dict): elts=[k for k in n.keys if k is not None]
+            for e in elts:
+                wrapped=set()
+                for outer in ast.walk(e):
+                    if isinstance(outer,ast.Call):
+                        for arg in outer.args:
+                            for inner in ast.walk(arg):
+                                if isinstance(inner,ast.Call) and inner is not outer: wrapped.add(inner)
+                for c in ast.walk(e):
+                    if (isinstance(c,ast.Call) and c not in wrapped
+                            and isinstance(c.func,ast.Attribute) and c.func.attr=="get" and c.args
+                            and isinstance(c.args[0],ast.Constant)
+                            and c.args[0].value in ("event_id","eventID","eid")):
+                        H.append({"kind":"UNHASHABLE_KEY_RISK","file":f,"line":c.lineno,
+                                  "detail":"raw .get('%s') inside set/dict-key container" % c.args[0].value})
+        for (ff,nm,l),m in S.items():
+            if ff!=f: continue
+            silent=sum(1 for x in ast.walk(m["node"])
+                       if isinstance(x,ast.ExceptHandler) and len(x.body)==1 and isinstance(x.body[0],ast.Pass))
+            if silent: H.append({"kind":"SILENT_EXCEPT","file":f,"line":l,
+                                 "detail":f"{nm}: {silent} except-pass handler(s)"})
+    return H
+
+def census(a):
+    S,byname,trees=_csyms(a); gate=_cgate(a,S)
+    hist=jl(a.audit,"dead.json"); rc=jl(a.audit,"reach.json")
+    H={(str(r.get("file","")).replace("\\","/"),r.get("line")):r.get("verdict") for r in hist.get("ledger",[])}
+    R={(str(r.get("file","")).replace("\\","/"),r.get("line")):r.get("reachable") for r in rc.get("rows",[])}
+    calls=defaultdict(set)
+    for (f,nm,l),m in S.items():
+        for n in ast.walk(m["node"]):
+            if isinstance(n,ast.Call):
+                t=n.func.id if isinstance(n.func,ast.Name) else (n.func.attr if isinstance(n.func,ast.Attribute) else None)
+                for tgt in byname.get(t,[]):
+                    if tgt!=(f,nm,l): calls[(f,nm,l)].add(tgt)
+    rows=[{"file":f,"symbol":nm,"line":l,"end":m["end"],"span":m["end"]-l+1,
+           "entrypoint":m["entry"],"ledger":H.get((f,l),"NO_ROW"),"reachable":R.get((f,l),"NO_ROW"),
+           "callees":len(calls[(f,nm,l)])} for (f,nm,l),m in sorted(S.items())]
+    W,Rd=_contracts(trees,S); HZ=_hazards(trees,S)
+    dup={k:len({t[0] for t in v}) for k,v in byname.items() if len({t[0] for t in v})>1 and not k.startswith("__")}
+    keys=sorted(set(W)|set(Rd))
+    jw(a.audit,"census.json",{"gate":gate,"functions":rows,"hazards":HZ,"duplicate_symbols":dup,
+        "contracts":{k:{"writers":sorted(set(W.get(k,[]))),"readers":sorted(set(Rd.get(k,[])))} for k in keys},
+        "counts":dict(Counter(r["ledger"] for r in rows))})
+    with open(Path(a.audit)/"CENSUS.csv","w",newline="",encoding="utf-8") as fh:
+        wtr=csv.DictWriter(fh,fieldnames=list(rows[0].keys())); wtr.writeheader(); wtr.writerows(rows)
+    with open(Path(a.audit)/"CALLGRAPH.csv","w",newline="",encoding="utf-8") as fh:
+        wtr=csv.writer(fh); wtr.writerow(["caller_file","caller","caller_line","callee_file","callee","callee_line"])
+        for c,ts in sorted(calls.items()):
+            for t in sorted(ts): wtr.writerow([c[0],c[1],c[2],t[0],t[1],t[2]])
+    with open(Path(a.audit)/"CONTRACTS.csv","w",newline="",encoding="utf-8") as fh:
+        wtr=csv.writer(fh); wtr.writerow(["key","role","site"])
+        for k in keys:
+            for s in sorted(set(W.get(k,[]))): wtr.writerow([k,"WRITE",s])
+            for s in sorted(set(Rd.get(k,[]))): wtr.writerow([k,"READ",s])
+    with open(Path(a.audit)/"HAZARDS.csv","w",newline="",encoding="utf-8") as fh:
+        wtr=csv.DictWriter(fh,fieldnames=["kind","file","line","detail"]); wtr.writeheader(); wtr.writerows(HZ)
+    L=["# CENSUS - complete system knowledge, one row per function","",
+       f"functions={len(rows)} entrypoints={sum(1 for r in rows if r['entrypoint'])} edges={sum(len(v) for v in calls.values())}",
+       f"ledger verdicts: {dict(Counter(r['ledger'] for r in rows))}","",
+       "## COORDINATE GATE (the join truth() uses)",
+       f"- inventory aligned={gate['inventory']['aligned']} stale={gate['inventory']['stale']}",
+       f"- ledger aligned={gate['ledger']['aligned']} stale={gate['ledger']['stale']}",
+       f"- reach aligned={gate['reach']['aligned']} stale={gate['reach']['stale']}",
+       f"- **GATE {'PASS' if gate['pass'] else 'FAIL - regenerate the stale artifact BEFORE truth'}**","",
+       "## HAZARDS (AST-precise)"]
+    L+=[f"- {h['kind']} {h['file']}:{h['line']} - {h['detail']}" for h in HZ] or ["- none"]
+    L+=["","## SHARED-KEY CONTRACTS (change one side, re-verify the other)"]
+    L+=[f"- `{k}` writers={len(set(W.get(k,[])))} readers={len(set(Rd.get(k,[])))}" for k in keys]
+    L+=["","## DUPLICATE SYMBOLS (supersession candidates)"]
+    L+=[f"- {k}: {v} files" for k,v in sorted(dup.items())] or ["- none"]
+    (Path(a.audit)/"CENSUS.md").write_text("\n".join(L),encoding="utf-8")
+    print(f"[CENSUS] functions={len(rows)} edges={sum(len(v) for v in calls.values())} hazards={len(HZ)} contracts={len(keys)}")
+    print(f"[CENSUS] GATE {'PASS' if gate['pass'] else 'FAIL'} | inventory_stale={gate['inventory']['stale']} ledger_stale={gate['ledger']['stale']} reach_stale={gate['reach']['stale']}")
+    for h in HZ:
+        if h["kind"]=="UNHASHABLE_KEY_RISK": print("   HAZARD", h["file"]+":"+str(h["line"]), h["detail"])
+
+def impact(a):
+    site=os.environ.get("ALE_SITE")
+    if not site: print("[IMPACT] set ALE_SITE=file:line"); return
+    f,_,ln=str(site).rpartition(":"); f=f.replace("\\","/"); ln=int(ln)
+    S,byname,trees=_csyms(a)
+    tgt=[k for k,m in S.items() if k[0].endswith(f) and m["line"]<=ln<=m["end"]]
+    if not tgt: print("[IMPACT] no function contains that line"); return
+    tgt=max(tgt,key=lambda k:S[k]["line"])
+    edges=defaultdict(set)
+    for (f2,nm,l),m in S.items():
+        for n in ast.walk(m["node"]):
+            if isinstance(n,ast.Call):
+                t=n.func.id if isinstance(n.func,ast.Name) else (n.func.attr if isinstance(n.func,ast.Attribute) else None)
+                for x in byname.get(t,[]):
+                    if x!=(f2,nm,l): edges[x].add((f2,nm,l))
+    up=set(); stack=[tgt]
+    while stack:
+        k=stack.pop()
+        for c in edges.get(k,()):
+            if c not in up: up.add(c); stack.append(c)
+    W,Rd=_contracts(trees,S); keys=set()
+    for n in ast.walk(S[tgt]["node"]):
+        if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.args and isinstance(n.args[0],ast.Constant):
+            if n.args[0].value in CENSUS_KEYS: keys.add(n.args[0].value)
+        if isinstance(n,ast.Subscript) and isinstance(n.slice,ast.Constant) and n.slice.value in CENSUS_KEYS:
+            keys.add(n.slice.value)
+    print(f"[IMPACT] {f}:{ln} -> {tgt[1]} ({tgt[0]}:{tgt[2]})")
+    print(f"[IMPACT] upstream callers (transitive) = {len(up)}")
+    for c in sorted(up)[:25]: print("   ", c[0]+":"+str(c[2]), c[1])
+    print(f"[IMPACT] shared keys touched = {sorted(keys)}")
+    for k in sorted(keys):
+        print(f"   {k}: writers={len(set(W.get(k,[])))} readers={len(set(Rd.get(k,[])))} -> re-verify BOTH sides")
+
+def coord(a):
+    S,byname,trees=_csyms(a); g=_cgate(a,S); HZ=_hazards(trees,S)
+    eid=[h for h in HZ if h["kind"]=="UNHASHABLE_KEY_RISK"]
+    L=["# COORD v2 - the join truth() actually uses: inventory <-> ledger <-> reach","",
+       f"- inventory aligned={g['inventory']['aligned']} stale={g['inventory']['stale']}",
+       f"- ledger aligned={g['ledger']['aligned']} stale={g['ledger']['stale']}",
+       f"- reach aligned={g['reach']['aligned']} stale={g['reach']['stale']}",
+       f"- GATE {'PASS' if g['pass'] else 'FAIL'}","",
+       "## Unhashable-key hazards (AST-precise; normaliser-wrapped calls excluded)"]
+    L+=[f"- {h['file']}:{h['line']} {h['detail']}" for h in eid] or ["- none"]
+    (Path(a.audit)/"COORD.md").write_text("\n".join(L),encoding="utf-8")
+    jw(a.audit,"coord.json",{"gate":g,"eid_sites":[f"{h['file']}:{h['line']}" for h in eid]})
+    print(f"[COORD] GATE {'PASS' if g['pass'] else 'FAIL'} | inventory_stale={g['inventory']['stale']} ledger_stale={g['ledger']['stale']} reach_stale={g['reach']['stale']} eid_hazards={len(eid)}")
+    for h in eid: print("   EID", h["file"]+":"+str(h["line"]))
+
+PHASES["census"]=census; PHASES["impact"]=impact; PHASES["coord"]=coord
+for _n in ("census","impact"):
+    if _n not in ORDER: ORDER.append(_n)
+
+
+def blast(a):
+    """WHOLE-SYSTEM impact map. No ALE_SITE needed: every function, every caller chain."""
+    S,byname,trees=_csyms(a)
+    fwd=defaultdict(set); rev=defaultdict(set)
+    for (f,nm,l),m in S.items():
+        for n in ast.walk(m["node"]):
+            if isinstance(n,ast.Call):
+                t=n.func.id if isinstance(n.func,ast.Name) else (n.func.attr if isinstance(n.func,ast.Attribute) else None)
+                for x in byname.get(t,[]):
+                    if x!=(f,nm,l): fwd[(f,nm,l)].add(x); rev[x].add((f,nm,l))
+    def closure(start,adj):
+        seen=set(); st=[start]
+        while st:
+            k=st.pop()
+            for c in adj.get(k,()):
+                if c not in seen: seen.add(c); st.append(c)
+        return seen
+    def keys_of(node):
+        ks=set()
+        for n in ast.walk(node):
+            if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.args and isinstance(n.args[0],ast.Constant) and isinstance(n.args[0].value,str):
+                if n.args[0].value in CENSUS_KEYS: ks.add(n.args[0].value)
+            if isinstance(n,ast.Subscript) and isinstance(n.slice,ast.Constant) and isinstance(n.slice.value,str):
+                if n.slice.value in CENSUS_KEYS: ks.add(n.slice.value)
+        return ks
+    W,Rd=_contracts(trees,S)
+    TV={(r["file"],r.get("line")):r.get("verdict") for r in jl(a.audit,"truth.json").get("ledger",[])}
+    rows=[]
+    for (f,nm,l),m in sorted(S.items()):
+        rows.append({"file":f,"symbol":nm,"line":l,"entrypoint":m["entry"],
+                     "upstream":len(closure((f,nm,l),rev)),"downstream":len(closure((f,nm,l),fwd)),
+                     "keys":",".join(sorted(keys_of(m["node"]))),"truth":TV.get((f,l),"NO_ROW")})
+    with open(Path(a.audit)/"BLAST.csv","w",newline="",encoding="utf-8") as fh:
+        wtr=csv.DictWriter(fh,fieldnames=list(rows[0].keys())); wtr.writeheader(); wtr.writerows(rows)
+    isl=[r for r in rows if r["upstream"]==0 and not r["entrypoint"]]
+    ent=[r for r in rows if r["entrypoint"]]
+    top=sorted(rows,key=lambda r:-r["upstream"])[:25]
+    hot=sorted(((k,len(set(W.get(k,[]))),len(set(Rd.get(k,[])))) for k in set(W)|set(Rd)),
+               key=lambda t:-(t[1]+t[2]))
+    M=["# BLAST - whole-system change-impact map (no site argument needed)","",
+       f"functions={len(rows)} entrypoints={len(ent)} edges={sum(len(v) for v in fwd.values())} islands={len(isl)}","",
+       "## Highest blast radius (touch these only with contracts + re-scan)","",
+       "| file:line | symbol | upstream | downstream | truth | shared keys |","|---|---|---|---|---|---|"]
+    for r in top:
+        M.append(f"| {r['file']}:{r['line']} | {r['symbol']} | {r['upstream']} | {r['downstream']} | {r['truth']} | {r['keys'] or '-'} |")
+    M+=["","## Entrypoints (both modes must stay alive)","",
+        "| file:line | symbol | downstream |","|---|---|---|"]
+    for r in sorted(ent,key=lambda r:-r["downstream"]):
+        M.append(f"| {r['file']}:{r['line']} | {r['symbol']} | {r['downstream']} |")
+    M+=["","## Shared-key hotspots (change one side, re-verify the other)","",
+        "| key | writers | readers |","|---|---|---|"]
+    for k,w,rd_ in hot: M.append(f"| {k} | {w} | {rd_} |")
+    M+=["","## Islands (no caller, not an entrypoint) - supersession candidates, human confirm"]
+    M+=[f"- {r['file']}:{r['line']} {r['symbol']} [{r['truth']}]" for r in isl] or ["- none"]
+    (Path(a.audit)/"BLAST.md").write_text("\n".join(M),encoding="utf-8")
+    jw(a.audit,"blast.json",{"functions":rows,"entrypoints":ent,"islands":isl,
+        "hotspots":[{"key":k,"writers":w,"readers":r} for k,w,r in hot]})
+    print(f"[BLAST] functions={len(rows)} entrypoints={len(ent)} edges={sum(len(v) for v in fwd.values())} islands={len(isl)} -> BLAST.md / BLAST.csv")
+    for r in top[:8]: print(f"   {r['upstream']:4} up  {r['file']}:{r['line']} {r['symbol']}")
+
+PHASES["blast"]=blast
+if "blast" not in ORDER: ORDER.append("blast")
+
+
+# ---------------- VERIFY v3: per-report freshness cohort + scoped push gate ----------------
+VERIFY_MARKERS = ("ale_eid_norm_def","ale_eid_norm_shared","ale_cart_url_guard",
+                  "ale_wait_path_cd","ale_upsell_guard","ale_gate_atc","ale_gate_ic",
+                  "ale_funnel_status","ale_cky_context","ale_atc_path_gate")
+VKV = re.compile(r"^\s*-\s+`([a-z_]+)`:\s*(.+)$")
+ROLE_MAIL = {"info","hello","contact","support","sales","admin","help","orders","press","media","enquiries","customerservice","helpdesk"}
+BAD_SEG = {"collections","products","product","pages","blogs","search","account","wishlist"}
+CART_SEG = {"cart","basket","bag","trolley","checkout"}
+BLOCKING = {"CLAIM_WITHOUT_BASKET","CART_STEP_NOT_A_CART","UPSELL_CLICK","EID_CRASH",
+            "FUNNEL_STATUS_WRONG","HOMEPAGE_ONLY_CONTRADICTION","CAPI_MISLABEL"}
+
+def _md_facts(md):
+    import ast as _a
+    out={"items":0,"steps":[],"transmitting":0}
+    for line in md.splitlines():
+        m=VKV.match(line)
+        if m:
+            k,v=m.group(1),m.group(2).strip()
+            try: val=_a.literal_eval(v)
+            except Exception: val=v
+            if k=="funnel_steps" and isinstance(val,list): out["steps"]=val
+            elif k=="items_added_verified" and isinstance(val,int): out["items"]=max(out["items"],val)
+    mt=re.search(r"\*\*Transmitting events:\*\* (\d+)",md)
+    if mt: out["transmitting"]=int(mt.group(1))
+    return out
+
+def _cart_step_bad(steps):
+    from urllib.parse import urlparse as _up
+    for i,s in enumerate(steps):
+        if isinstance(s,dict) and s.get("status")=="basket_built" and s.get("success"):
+            for nxt in steps[i+1:]:
+                if not isinstance(nxt,dict): continue
+                u=str(nxt.get("url","")); segs=[x for x in _up(u).path.lower().split("/") if x]
+                if not segs: continue
+                if segs[0] in BAD_SEG: return True,u
+                return (not any(sg in CART_SEG or sg.startswith("checkout") for sg in segs)), u
+            break
+    return False,""
+
+def _latest_banner():
+    import datetime as _dt
+    best=None; src=None; seen=[]
+    for lg in list(Path(".").glob("*.log"))+list(Path("AUDIT").glob("*.log"))+list(Path(".").glob("*.txt"))+list(Path("logs").glob("*.log")):
+        for m in re.finditer(r"Windows-\S+\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})", rd(lg)):
+            ts=_dt.datetime.strptime(m.group(1),"%Y-%m-%d %H:%M:%S").timestamp()
+            seen.append((str(lg),m.group(1)))
+            if best is None or ts>best: best,src=ts,str(lg)
+    return best,src,seen
+
+def verify(a):
+    src_markers={}; mtime=0; mfile=None
+    for p in pyfiles(a.src):
+        t=rd(p)
+        for m in VERIFY_MARKERS:
+            if m in t: src_markers.setdefault(m,[]).append(str(p))
+        if "leak_scan/l2_probe.py" in str(p).replace("\\","/"):
+            if p.stat().st_mtime>mtime: mtime=p.stat().st_mtime; mfile=str(p)
+    wstart,wsrc,seen=_latest_banner()
+    rows=[]
+    for sj in sorted(Path(a.output).rglob("status.json")):
+        job=sj.parent.name
+        for r in (jl(sj.parent,"status.json").get("results") or []):
+            page=r.get("page_id"); mdp=sj.parent/str(page)/"teardown.md"; md=rd(mdp)
+            rm=mdp.stat().st_mtime if mdp.exists() else sj.stat().st_mtime
+            cohort="POST_PATCH" if (mtime and rm>mtime) else "PRE_PATCH"
+            F=_md_facts(md); steps=F["steps"]; items=F["items"]; fs=r.get("funnel_status"); f=[]
+            claim=bool(re.search(r"Browser (Add To Cart|Initiate Checkout) Missing",md) or
+                       re.search(r"browser_(add_to_cart|initiate_checkout)_missing",md))
+            if claim and items==0: f.append("CLAIM_WITHOUT_BASKET")
+            if steps and fs=="homepage_only": f.append("FUNNEL_STATUS_WRONG")
+            if _cart_step_bad(steps)[0]: f.append("CART_STEP_NOT_A_CART")
+            if "covers the Homepage only" in md and any(isinstance(s,dict) and s.get("status")=="checkout_clicked" for s in steps):
+                f.append("HOMEPAGE_ONLY_CONTRADICTION")
+            if re.search(r"cart-upsell|related-products__add",md): f.append("UPSELL_CLICK")
+            if "unhashable type: 'dict'" in md: f.append("EID_CRASH")
+            if "Server-side (CAPI) payloads captured" in md: f.append("CAPI_MISLABEL")
+            mtr=re.search(r"\*\*Server-call \(`/tr`\) transmissions:\*\* (\d+)",md)
+            msrc=re.search(r"sources: ([^\(\n]+)\((\d+) hit",md)
+            if mtr and int(mtr.group(1))>0 and msrc and "network_tr" not in msrc.group(1):
+                f.append("SOURCES_VS_TR_CONTRADICTION")
+            if F["transmitting"]>0 and "**Evidence grade:** n/a" in md: f.append("GRADE_NOT_DERIVED")
+            if (r.get("confidence") or 0)<0.8 and re.search(r"Script Manager|theme\.liquid|Customer Events",md):
+                f.append("LOW_CONF_PLATFORM_FIX")
+            if "longest-running: 0d" in md: f.append("LONGEVITY_ZERO")
+            ce=(r.get("contact_email") or "")
+            if ce and ce.split("@")[0].lower() in ROLE_MAIL and "named_person" in str(r.get("email_tier") or ""):
+                f.append("EMAIL_TIER_MISMATCH")
+            for ph in (r.get("discovered_phones") or r.get("contact_phones") or []):
+                dg=re.sub(r"\D","",str(ph))
+                if len(dg)>13 or dg=="2147483647": f.append("PHONE_IMPLAUSIBLE"); break
+                if len(dg)==10 and dg.startswith("555"): f.append("PHONE_FICTIONAL"); break
+            for s in (r.get("social_handles") or r.get("discovered_social") or []):
+                h=str((s or {}).get("handle","")).lower()
+                if (s or {}).get("platform")=="youtube" and re.fullmatch(r"uc[a-z0-9_\-]{20,}",h):
+                    f.append("SOCIAL_HANDLE_IS_CHANNEL_ID"); break
+            rows.append({"job":job,"page":page,"platform":r.get("platform"),"conf":r.get("confidence"),
+                         "leaks":r.get("leak_count"),"mode":r.get("evidence_mode"),"funnel_status":fs,
+                         "steps":len(steps),"items":items,"cohort":cohort,"flags":sorted(set(f))})
+    post=[r for r in rows if r["cohort"]=="POST_PATCH"]
+    blocking=[r for r in post if set(r["flags"]) & BLOCKING]
+    gate = bool(post) and not blocking and len(src_markers)==len(VERIFY_MARKERS)
+    jw(a.audit,"verify.json",{"code_markers":src_markers,"source_mtime":mtime,"source_file":mfile,
+        "latest_worker_banner":wstart,"banner_source":wsrc,"banners_seen":seen,
+        "post_patch_reports":len(post),"blocking":len(blocking),"push_gate":"PASS" if gate else "FAIL",
+        "reports":rows})
+    L=["# VERIFY v3 - per-report freshness cohort + scoped push gate","",
+       f"- markers in source: {len(src_markers)}/{len(VERIFY_MARKERS)}",
+       f"- source last write: {mfile}",
+       f"- latest worker banner: {wsrc} (all banners: {len(seen)})",
+       f"- POST_PATCH reports: {len(post)} / {len(rows)}",
+       f"- blocking flags in POST_PATCH: {len(blocking)}",
+       f"- **PUSH GATE: {'PASS' if gate else 'FAIL'}**","",
+       "| job | page | cohort | funnel_status | steps | items | flags |",
+       "|---|---|---|---|---|---|---|"]
+    for r in rows:
+        L.append(f"| {r['job'][:8]} | {r['page']} | {r['cohort']} | {r['funnel_status']} | {r['steps']} | {r['items']} | {', '.join(r['flags']) or 'CLEAN'} |")
+    (Path(a.audit)/"VERIFY.md").write_text("\n".join(L),encoding="utf-8")
+    cp=Counter(); ca=Counter()
+    for r in rows:
+        for x in r["flags"]:
+            ca[x]+=1
+            if r["cohort"]=="POST_PATCH": cp[x]+=1
+    print(f"[VERIFY3] reports={len(rows)} POST_PATCH={len(post)} markers={len(src_markers)}/{len(VERIFY_MARKERS)} banner_src={wsrc}")
+    print(f"[VERIFY3] PUSH GATE {'PASS' if gate else 'FAIL'} | blocking_in_post_patch={len(blocking)}")
+    print("   flag                          ALL   POST_PATCH")
+    for k,v in ca.most_common(): print(f"   {k:28} {v:4}   {cp.get(k,0):4}")
+    for r in blocking: print(f"   BLOCK {r['job'][:8]} {r['page']}: {', '.join(sorted(set(r['flags'])&BLOCKING))}")
+
+PHASES["verify"]=verify
+if "verify" not in ORDER: ORDER.append("verify")
+
+
+# ---------------- GUARD: pre-push secret / sensitivity gate (read-only) ----------------
+SECRET_PATTERNS = [
+ ("META_TOKEN",      re.compile(r"EAA[A-Za-z0-9]{20,}")),
+ ("OPENAI_KEY",      re.compile(r"sk-[A-Za-z0-9]{20,}")),
+ ("AWS_KEY",         re.compile(r"AKIA[0-9A-Z]{16}")),
+ ("GITHUB_PAT",      re.compile(r"ghp_[A-Za-z0-9]{20,}")),
+ ("RESEND_KEY",      re.compile(r"re_[A-Za-z0-9_]{20,}")),
+ ("STRIPE_SECRET",   re.compile(r"sk_(live|test)_[A-Za-z0-9]{16,}")),
+ ("PRIVATE_KEY",     re.compile(r"-----BEGIN (RSA |EC |OPENSSH |PGP )?PRIVATE KEY-----")),
+ ("REDIS_PASSWORD",  re.compile(r"redis://:[^@\s/]{6,}@")),
+ ("ASSIGNED_SECRET", re.compile(r"(?i)\b(password|passwd|secret|api_key|access_token|client_secret|auth_token)\b\s*[:=]\s*(['\"])([^'\"]{8,})\2")),
+]
+PLACEHOLDER = re.compile(r"(?i)^(YOUR_|REPLACE|CHANGEME|PLACEHOLDER|EXAMPLE|SAMPLE|DUMMY|TEST_|<|\{\{|x{4,}|\*{4,}|_{4,}|-{4,}|your[-_])")
+TEXT_EXT = (".py",".js",".ts",".jsx",".tsx",".json",".yml",".yaml",".toml",".ini",".cfg",".j2",".md",".txt",".sh",".example",".html")
+DANGER_PATH = (".env","id_rsa","credentials","secrets",".pem",".key",".p12",".pfx","tor.exe")
+IGNORE_NEED = (".env","AUDIT/","output/","*.log","__pycache__/","node_modules/",".venv/","tools/tor/","*.exe","data/")
+
+def guard(a):
+    import subprocess
+    def git(c): return subprocess.run("git "+c,shell=True,capture_output=True,text=True).stdout or ""
+    tracked=[x for x in git("ls-files").splitlines() if x]
+    staged=[x for x in git("diff --cached --name-only").splitlines() if x.strip()]
+    changed=[l[3:].strip().strip('"') for l in git("status --porcelain=v1 -uall").splitlines() if l.strip()]
+    cands=sorted(set(staged+changed)); findings=[]
+    gi=rd(".gitignore"); missing=[n for n in IGNORE_NEED if n not in gi]
+    for p in cands:
+        pp=p.replace("\\","/"); low=pp.lower()
+        if any(d in low for d in DANGER_PATH) and not low.endswith((".example",".sample",".template")):
+            findings.append({"sev":"BLOCK","file":pp,"line":0,"kind":"SENSITIVE_PATH","detail":"credential/binary path"}); continue
+        if not low.endswith(TEXT_EXT): continue
+        for i,line in enumerate(rd(pp).splitlines(),1):
+            if len(line)>4000: continue
+            if any(s in line for s in ("REDACTED","os.environ","getenv","process.env")): continue
+            for kind,rx in SECRET_PATTERNS:
+                m=rx.search(line)
+                if not m: continue
+                if kind=="ASSIGNED_SECRET" and PLACEHOLDER.match(m.group(3)): continue
+                findings.append({"sev":"BLOCK","file":pp,"line":i,"kind":kind,
+                                 "detail":m.group(0)[:10]+"…"+str(len(m.group(0)))+"ch"}); break
+    hist=[p for p in tracked if any(d in p.lower() for d in DANGER_PATH)
+          and not p.lower().endswith((".example",".sample",".template"))]
+    gate = (not findings) and (not hist)
+    jw(a.audit,"guard.json",{"push_gate":"PASS" if gate else "FAIL","findings":findings,
+        "tracked_sensitive":hist,"gitignore_missing":missing,"staged":staged})
+    L=["# GUARD - pre-push secret / sensitivity gate","",
+       f"- staged: {len(staged)} | working-tree changes: {len(changed)}",
+       f"- blocking findings: {len(findings)} | tracked sensitive: {len(hist)}",
+       f"- .gitignore missing: {missing}",
+       f"- **PUSH GATE: {'PASS' if gate else 'FAIL'}**","",
+       "| sev | file | line | kind | detail |","|---|---|---|---|---|"]
+    for f in findings: L.append(f"| {f['sev']} | {f['file']} | {f['line']} | {f['kind']} | {f['detail']} |")
+    if hist: L+=["","## Already tracked - untrack before push"]+[f"- {h}" for h in hist]
+    (Path(a.audit)/"GUARD.md").write_text("\n".join(L),encoding="utf-8")
+    print(f"[GUARD] staged={len(staged)} blocking={len(findings)} tracked_sensitive={len(hist)}")
+    print(f"[GUARD] gitignore_missing={missing}")
+    print(f"[GUARD] PUSH GATE {'PASS' if gate else 'FAIL'}")
+    for f in findings[:20]: print(f"   BLOCK {f['file']}:{f['line']} {f['kind']} {f['detail']}")
+    for h in hist[:10]: print(f"   TRACKED-SENSITIVE {h}")
+
+PHASES["guard"]=guard
+if "guard" not in ORDER: ORDER.append("guard")
+
+
+# ---------------- INTEL: single-command complete system intelligence ----------------
+def intel(a):
+    for ph in ("inventory","wiring","imports","commerce","census","blast","truth","verify","guard"):
+        f=PHASES.get(ph)
+        if not f: print(f"[INTEL] skip {ph} (not installed)"); continue
+        try: f(a)
+        except SystemExit: raise
+        except Exception as e: print(f"[INTEL] {ph} error: {e}")
+    T=jl(a.audit,"truth.json"); C=jl(a.audit,"census.json"); V=jl(a.audit,"verify.json")
+    G=jl(a.audit,"guard.json"); B=jl(a.audit,"blast.json"); M=jl(a.audit,"commerce.json")
+    led=T.get("ledger",[]); by=lambda v:[r for r in led if r["verdict"]==v]
+    post=[r for r in V.get("reports",[]) if r.get("cohort")=="POST_PATCH"]
+    L=["# INTEL - complete system intelligence, one file","",
+       "## 1. Identity",
+       f"- functions {T.get('inventory_funcs')} | call edges {C.get('gate') and len(B.get('functions',[]))} | contracts {len(C.get('contracts',{}))}",
+       f"- entrypoints {len(B.get('entrypoints',[]))} | islands {len(B.get('islands',[]))}",
+       "## 2. Verdicts", f"- {T.get('counts')}",
+       "## 3. Platforms", f"- {T.get('platforms')}",
+       f"- never targeted: {[p['platform'] for p in T.get('platform_matrix',[]) if p['status']=='NEVER_TARGETED']}",
+       "## 4. Modes", f"- {T.get('modes')}",
+       "## 5. Fix proof (POST_PATCH cohort)",
+       f"- post-patch reports {len(post)} / {len(V.get('reports',[]))}",
+       f"- blocking {V.get('blocking')} | verify gate {V.get('push_gate')}",
+       "## 6. Security", f"- guard gate {G.get('push_gate')} | findings {len(G.get('findings',[]))} | gitignore missing {G.get('gitignore_missing')}",
+       "## 7. Commerce coverage",
+       f"- verdict_state_gate {M.get('verdict_state_gate')}"]
+    for r in M.get("rows",[]):
+        if r["coverage_pct"]<100: L.append(f"- {r['category']} {r['coverage_pct']}% missing={r['missing']}")
+    L+=["","## 8. Highest blast radius (touch only with contracts)"]
+    for r in sorted(B.get("functions",[]),key=lambda x:-x.get("upstream",0))[:15]:
+        L.append(f"- {r['file']}:{r['line']} {r['symbol']} up={r['upstream']} keys={r['keys']}")
+    L+=["","## 9. Open blockers (post-patch only)"]
+    for r in post:
+        if r["flags"]: L.append(f"- {r['job'][:8]} {r['page']}: {', '.join(r['flags'])}")
+    (Path(a.audit)/"INTEL.md").write_text("\n".join(L),encoding="utf-8")
+    print(f"[INTEL] functions={T.get('inventory_funcs')} post_patch={len(post)} verify={V.get('push_gate')} guard={G.get('push_gate')} -> INTEL.md")
+
+PHASES["intel"]=intel
+if "intel" not in ORDER: ORDER.append("intel")
 
 if __name__ == "__main__": main()

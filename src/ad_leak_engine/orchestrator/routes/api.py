@@ -1454,7 +1454,7 @@ def run_scan_pipeline(job_id: str, keyword: str, country: str, limit: int, direc
                     "platform_evidence": platform_evidence, 
                     "guard_decision": "allowed_direct",
                     # [LOGIC] Derive funnel status from leaks presence
-                    "funnel_status": "attempted" if any(l.signal == "enterprise_security_wall" for l in leaks) else "homepage_only",
+                    "funnel_status": ("checkout_reached" if any(s.get("status") == "checkout_clicked" and s.get("success") for l in leaks for s in ((getattr(l, "evidence", {}) or {}).get("funnel_steps") or [])) else "basket_built" if any(s.get("status") == "basket_built" and s.get("success") for l in leaks for s in ((getattr(l, "evidence", {}) or {}).get("funnel_steps") or [])) else "attempted" if any((getattr(l, "evidence", {}) or {}).get("funnel_steps") for l in leaks) or any(l.signal == "enterprise_security_wall" for l in leaks) else "homepage_only"),  # ale_funnel_status
                     "discovered_emails": discovered_emails,
                     "contact_email": discovered_emails[0] if discovered_emails else None,
                     # [SAFE] select_best_email IS imported at top of file. Safe to call.

@@ -440,7 +440,7 @@ class L2TrackingScanner(AbstractLeakScanner):
         # Case 2: Browser Only (On Homepage)
         elif tracking_architecture == "BROWSER_ONLY":
             # Enhanced Note: Explain WHY CAPI isn't seen (Scope Limitation)
-            scope_note = "Server-Side CAPI events (Purchase/AddToCart) typically fire on Checkout/Confirmation pages. Since this audit covers the Homepage only, CAPI status is inferred as 'Unverified' unless static bundle analysis confirms its presence."
+            scope_note = "Server-Side CAPI events (Purchase/AddToCart) typically fire on Checkout/Confirmation pages. Browser telemetry cannot observe server events, so CAPI status is 'Unverified' unless static bundle analysis or Meta Events Manager confirms its presence.  # ale_scope_truth"
 
             leaks.append(Leak(
                 page_id=page.id,
@@ -607,9 +607,9 @@ class L2TrackingScanner(AbstractLeakScanner):
                 'fulfilment_result': _tl.get('fulfilment_result') or {},
             }
             _checks = [
-                ('browser_add_to_cart_missing', detect_missing_add_to_cart(_tl), 0.70,
+                ('browser_add_to_cart_missing', (_tl.get('items_added_verified') or 0) > 0 and detect_missing_add_to_cart(_tl), 0.70,  # ale_leak_gate_atc
                  'AddToCart was not observed on this funnel. Fire fbq AddToCart with value and currency on every add.'),
-                ('browser_initiate_checkout_missing', detect_missing_initiate_checkout(_tl), 0.70,
+                ('browser_initiate_checkout_missing', (_tl.get('items_added_verified') or 0) > 0 and detect_missing_initiate_checkout(_tl), 0.70,  # ale_leak_gate_ic
                  'InitiateCheckout was not observed. Fire it when the checkout flow is entered.'),
                 ('capi_browser_dedup_gap', detect_capi_dedup_failure(_tl), 0.75,
                  'Browser and server events do not share an event_id, so Meta cannot deduplicate them.'),
