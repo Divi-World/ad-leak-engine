@@ -46,3 +46,13 @@ clear
 
 Terminate the python terminal
 MSYS_NO_PATHCONV=1 taskkill /F /IM python.exe
+
+Any engineer can run the below to have the full knownledge of the system:
+python tools/system_kit.py fix --src src            # A: B8-1..5 changed=1
+python tools/system_kit.py fix --src src --apply
+python tools/system_kit.py fix --src src --apply    # B: touched=0
+python -m compileall -q src/ad_leak_engine
+python tools/system_kit.py inventory --src src
+python tools/system_kit.py rebase --src src
+python tools/system_kit.py census --src src         # C: GATE PASS
+python tools/system_kit.py guard --src src          # D: PUSH GATE PASS  <-- secrets

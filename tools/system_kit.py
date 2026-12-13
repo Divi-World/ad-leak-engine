@@ -1440,6 +1440,8 @@ FIX_SPECS += [{'id': 'B7-1', 'desc': 'eid normaliser defined once; seed set uses
 
 FIX_SPECS += [{'id': 'B8-1', 'desc': 'scope_note: remove false homepage-only claim', 'glob': '**/leak_scan/l2_tracking.py', 'kind': 'literal', 'done': 'ale_scope_truth', 'old': '            scope_note = "Server-Side CAPI events (Purchase/AddToCart) typically fire on Checkout/Confirmation pages. Since this audit covers the Homepage only, CAPI status is inferred as \'Unverified\' unless static bundle analysis confirms its presence."', 'new': '            scope_note = "Server-Side CAPI events (Purchase/AddToCart) typically fire on Checkout/Confirmation pages. Browser telemetry cannot observe server events, so CAPI status is \'Unverified\' unless static bundle analysis or Meta Events Manager confirms its presence.  # ale_scope_truth"'}, {'id': 'B8-2', 'desc': 'ranked leak: ATC claim requires verified basket', 'glob': '**/leak_scan/l2_tracking.py', 'kind': 'literal', 'done': 'ale_leak_gate_atc', 'old': "                ('browser_add_to_cart_missing', detect_missing_add_to_cart(_tl), 0.70,", 'new': "                ('browser_add_to_cart_missing', (_tl.get('items_added_verified') or 0) > 0 and detect_missing_add_to_cart(_tl), 0.70,  # ale_leak_gate_atc"}, {'id': 'B8-3', 'desc': 'ranked leak: IC claim requires verified basket', 'glob': '**/leak_scan/l2_tracking.py', 'kind': 'literal', 'done': 'ale_leak_gate_ic', 'old': "                ('browser_initiate_checkout_missing', detect_missing_initiate_checkout(_tl), 0.70,", 'new': "                ('browser_initiate_checkout_missing', (_tl.get('items_added_verified') or 0) > 0 and detect_missing_initiate_checkout(_tl), 0.70,  # ale_leak_gate_ic"}, {'id': 'B8-4', 'desc': 'cart count: drop aria-label selectors (vakumar 70 bug)', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'ale_cart_count_guard', 'old': '                                  \'[data-testid*="cart-count"]\',\'[data-testid*="basket-count"]\',\n                                  \'[aria-label*="basket"]\',\'[aria-label*="cart"]\'];', 'new': '                                  \'[data-testid*="cart-count"]\',\'[data-testid*="basket-count"]\'];  // ale_cart_count_guard'}, {'id': 'B8-5', 'desc': 'cart count: value must BE a count, bounded 0-999', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'junk === 0', 'old': '                        if (m) return parseInt(m[0], 10);', 'new': "                        if (m) { const n = parseInt(m[0], 10); const junk = t.split('').filter(c => '0123456789() '.indexOf(c) === -1).length; if (junk === 0 && n <= 999) return n; }  // ale_cart_count_guard"}]
 
+FIX_SPECS += [{'id': 'C1', 'desc': 'pixel IDs are not phones: drop context requirement (38 defects)', 'glob': '**/outreach/bundle.py', 'kind': 'literal', 'done': 'ale_identifier_exempt', 'old': '            ctx = s[max(0, m.start() - 40):m.start()].lower()\n            if re.search(r"pixel|\\bid\\b|_id", ctx):\n                return tok', 'new': '            return tok  # ale_identifier_exempt'}, {'id': 'C2', 'desc': 'census unions error-beacon pixel IDs (recursive decode)', 'glob': '**/leak_scan/pixel_forensics.py', 'kind': 'literal', 'done': 'ale_beacon_ids', 'old': '    vals = {}\n    for v in (merged_log.get("pixel_validations") or []):', 'new': '    # ale_beacon_ids: pixel IDs also arrive URL-encoded inside error/log beacons.\n    import re as _re\n    from urllib.parse import unquote as _uq\n    _blob_seen = set()\n    def _scan_blob(blob, depth=0):\n        if depth > 3 or not isinstance(blob, str) or blob in _blob_seen:\n            return\n        _blob_seen.add(blob)\n        for _m in _re.finditer(r"signals/config/([0-9]{8,20})", blob):\n            s = slot(_m.group(1))\n            if s and "error_beacon" not in s["sources"]:\n                s["sources"].append("error_beacon")\n        if "%" in blob:\n            _scan_blob(_uq(blob), depth + 1)\n    for _r in (merged_log.get("requests") or []):\n        if isinstance(_r, dict):\n            _scan_blob(_r.get("url") or "")\n    for _b in ((merged_log.get("blocked_requests") or {}).get("samples") or []):\n        if isinstance(_b, dict):\n            _scan_blob(_b.get("url") or "")\n\n    vals = {}\n    for v in (merged_log.get("pixel_validations") or []):'}, {'id': 'C3', 'desc': 'grade always derived: promote census primary', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'ale_grade_promote', 'old': '        if result and result.get("detected_pixel_id"):', 'new': '        if result and not result.get("detected_pixel_id"):  # ale_grade_promote\n            _cp = (result.get("pixel_census") or {}).get("primary_pixel_id")\n            if not _cp:\n                _dl = result.get("detected_pixel_ids") or []\n                if _dl and isinstance(_dl[0], dict):\n                    _cp = _dl[0].get("pixel_id")\n            if _cp:\n                result["detected_pixel_id"] = _cp\n                result["pixel_id_source"] = "census_primary"\n        if result and result.get("detected_pixel_id"):'}, {'id': 'C4', 'desc': 'no priced recovery on unidentified platform', 'glob': '**/outreach/bundle.py', 'kind': 'literal', 'done': 'ale_conf_pricing_gate', 'old': '        _telemetry_empty = _no_pixel and _no_items and _blocked\n        if _telemetry_empty:', 'new': '        _conf = float(getattr(page, "confidence", 1.0) or 0.0)  # ale_conf_pricing_gate\n        if _conf < 0.5 and _no_pixel:\n            return "unquantified - platform not identified"\n        _telemetry_empty = _no_pixel and _no_items and _blocked\n        if _telemetry_empty:'}, {'id': 'C5', 'desc': 'ECOMM header check recognises SFCC/Argos', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'ale_sfcc_headers', 'old': '"x-commerce", "set-cookie: dwanonymous")):', 'new': '"x-commerce", "set-cookie: dwanonymous", "x-argos-brand", "demandware", "sfcc")):  # ale_sfcc_headers'}, {'id': 'C6', 'desc': 'sitemap enum failure visible at info loglevel', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'ale_sitemap_visible', 'old': '                logger.debug(\n                    f"[FUNNEL/{runner_name}] sitemap product enum skipped: {e}"\n                )', 'new': '                logger.warning(  # ale_sitemap_visible\n                    f"[FUNNEL/{runner_name}] sitemap product enum skipped: {e}"\n                )'}, {'id': 'C7', 'desc': 'sitemap index recursion depth 1 -> 3', 'glob': '**/shared/email_discovery.py', 'kind': 'literal', 'done': 'ale_sitemap_depth', 'old': '        if depth > 1 or len(out) >= limit:', 'new': '        if depth > 3 or len(out) >= limit:  # ale_sitemap_depth'}, {'id': 'C8', 'desc': 'variant chips: custom-select + option-value + radio', 'glob': '**/leak_scan/l2_probe.py', 'kind': 'literal', 'done': 'custom-select__option', 'old': '            "[data-product-attribute] li a",\n        ]', 'new': '            "[data-product-attribute] li a",\n            ".custom-select__option",\n            "[data-option-value]",\n            "label[role=\'radio\']",\n        ]'}, {'id': 'C9', 'desc': 'niche detector receives headers when present', 'glob': '**/orchestrator/routes/api.py', 'kind': 'regex', 'done': 'ale_niche_headers', 'old': 'detector\\.detect\\(landing, html\\)', 'new': 'detector.detect(landing, html, locals().get("_resp_headers") or {})  # ale_niche_headers'}]
+
 def _fbq_fix(text):
     out=[]; i=0; n=0
     rx=re.compile(r"fbq\(\s*'track'\s*,\s*'([A-Za-z]+)'\s*,\s*\{", re.S)
@@ -1938,16 +1940,21 @@ def _md_facts(md):
 
 def _cart_step_bad(steps):
     from urllib.parse import urlparse as _up
-    for i,s in enumerate(steps):
-        if isinstance(s,dict) and s.get("status")=="basket_built" and s.get("success"):
-            for nxt in steps[i+1:]:
-                if not isinstance(nxt,dict): continue
-                u=str(nxt.get("url","")); segs=[x for x in _up(u).path.lower().split("/") if x]
-                if not segs: continue
-                if segs[0] in BAD_SEG: return True,u
-                return (not any(sg in CART_SEG or sg.startswith("checkout") for sg in segs)), u
-            break
-    return False,""
+    if not any(isinstance(s,dict) and s.get("status")=="basket_built" and s.get("success") for s in steps):
+        return False,""
+    for s in steps:
+        if not isinstance(s,dict): continue
+        segs=[x for x in _up(str(s.get("url",""))).path.lower().split("/") if x]
+        if not segs or segs[0] in BAD_SEG: continue
+        if any(sg in CART_SEG or sg.startswith("checkout") for sg in segs): return False,""
+    after=False; off=""
+    for s in steps:
+        if not isinstance(s,dict): continue
+        if s.get("status")=="basket_built" and s.get("success"): after=True; continue
+        if after:
+            u=str(s.get("url","")); segs=[x for x in _up(u).path.lower().split("/") if x]
+            if segs and segs[0] in BAD_SEG: off=u; break
+    return True,off
 
 def _latest_banner():
     import datetime as _dt
@@ -2144,5 +2151,829 @@ def intel(a):
 
 PHASES["intel"]=intel
 if "intel" not in ORDER: ORDER.append("intel")
+
+
+# ---------------- RELEASE: effect-based fix verification (no timestamps) ----------------
+VKV2 = re.compile(r"^\s*-\s+`([a-z_]+)`:\s*(.+)$")
+BAD_SEG2 = {"collections","products","product","pages","blogs","search","account","wishlist"}
+CART_SEG2 = {"cart","basket","bag","trolley","checkout"}
+
+def _rfacts(md, status):
+    import ast as _a
+    from urllib.parse import urlparse as _up
+    f={"items":0,"steps":[],"fs":status.get("funnel_status"),
+       "pixel":bool(status.get("platform_evidence")) or ("detected_pixel_id`: None" not in md),
+       "capi_mislabel":"Server-side (CAPI) payloads captured" in md,
+       "beacon_label":"Browser pixel beacons" in md,
+       "homepage_only_note":"covers the Homepage only" in md,
+       "scope_note":"Server-Side CAPI events" in md,
+       "claim":bool(re.search(r"Browser (Add To Cart|Initiate Checkout) Missing",md) or
+                    re.search(r"browser_(add_to_cart|initiate_checkout)_missing",md)),
+       "eid_crash":"unhashable type: 'dict'" in md,
+       "upsell":bool(re.search(r"cart-upsell|related-products__add",md)),
+       "cart_bad":False,"checkout_ok":False}
+    for line in md.splitlines():
+        m=VKV2.match(line)
+        if not m: continue
+        k,v=m.group(1),m.group(2).strip()
+        try: val=_a.literal_eval(v)
+        except Exception: val=v
+        if k=="funnel_steps" and isinstance(val,list): f["steps"]=val
+        elif k=="items_added_verified" and isinstance(val,int): f["items"]=max(f["items"],val)
+        elif k=="detected_pixel_id": f["pixel"] = (val is not None and val!="None")
+    st=f["steps"]
+    f["checkout_ok"]=any(isinstance(s,dict) and s.get("status")=="checkout_clicked" and s.get("success") for s in st)
+    for i,s in enumerate(st):
+        if isinstance(s,dict) and s.get("status")=="basket_built" and s.get("success"):
+            for nxt in st[i+1:]:
+                if not isinstance(nxt,dict): continue
+                segs=[x for x in _up(str(nxt.get("url",""))).path.lower().split("/") if x]
+                if not segs: continue
+                f["cart_bad"] = segs[0] in BAD_SEG2 or not any(g in CART_SEG2 or g.startswith("checkout") for g in segs)
+                break
+            break
+    return f
+
+RELEASE_CHECKS = {
+ "B3-2 beacon label":      (lambda f: True,                lambda f: f["capi_mislabel"],                 lambda f: f["beacon_label"]),
+ "B6-2 funnel_status":     (lambda f: len(f["steps"])>0,   lambda f: len(f["steps"])>0 and f["fs"]=="homepage_only",
+                                                           lambda f: len(f["steps"])>0 and f["fs"] in ("attempted","basket_built","checkout_reached")),
+ "B7-1/2 eid normaliser":  (lambda f: True,                lambda f: f["eid_crash"],                     lambda f: len(f["steps"])>0 and not f["eid_crash"]),
+ "B7-3 cart page":         (lambda f: len(f["steps"])>0,   lambda f: f["cart_bad"],                      lambda f: len(f["steps"])>0 and not f["cart_bad"]),
+ "B7-5 upsell guard":      (lambda f: True,                lambda f: f["upsell"],                        lambda f: f["items"]>0 and not f["upsell"]),
+ "B8-1 scope truth":       (lambda f: f["scope_note"],     lambda f: f["homepage_only_note"] and f["checkout_ok"],
+                                                           lambda f: f["scope_note"] and not f["homepage_only_note"]),
+ "B8-2/3 claim gate":      (lambda f: f["items"]==0 and f["pixel"], lambda f: f["items"]==0 and f["pixel"] and f["claim"],
+                                                           lambda f: f["items"]==0 and f["pixel"] and not f["claim"]),
+}
+
+def release(a):
+    src_mtime=0
+    for sp in pyfiles(a.src):
+        if sp.stat().st_mtime>src_mtime: src_mtime=sp.stat().st_mtime
+    latest={}
+    for sj in sorted(Path(a.output).rglob("status.json")):
+        for r in (jl(sj.parent,"status.json").get("results") or []):
+            mdp=sj.parent/str(r.get("page_id"))/"teardown.md"; md=rd(mdp)
+            if not md: continue
+            target=str(r.get("page_name") or r.get("page_id"))
+            mt=mdp.stat().st_mtime if mdp.exists() else 0
+            rec=(sj.parent.name, r.get("page_id"), _rfacts(md,r), mt, target)
+            if target not in latest or mt>latest[target][3]: latest[target]=rec
+    facts=[(v[0],v[1],v[2]) for v in latest.values()]
+    rows=[]
+    for name,(app,vio,dem) in RELEASE_CHECKS.items():
+        A=[v for v in latest.values() if app(v[2])]
+        V=[v for v in A if vio(v[2])]
+        D=[v for v in A if dem(v[2])]
+        fresh_v=[v for v in V if src_mtime and v[3]>src_mtime]
+        if fresh_v: st="VIOLATED"
+        elif V:     st="AWAITING_RESCAN"
+        elif D:     st="VERIFIED"
+        else:       st="UNEXERCISED"
+        rows.append({"fix":name,"status":st,"applicable":len(A),
+                     "violations":[(v[0],v[1]) for v in V][:6],
+                     "fresh_violations":[(v[0],v[1]) for v in fresh_v][:6],
+                     "demonstrations":[(v[0],v[1]) for v in D][:3]})
+    violated=[r for r in rows if r["status"]=="VIOLATED"]
+    unex=[r for r in rows if r["status"]=="UNEXERCISED"]
+    resc=[r for r in rows if r["status"]=="AWAITING_RESCAN"]
+    gate = (not violated) and (not unex) and (not resc)
+    jw(a.audit,"release.json",{"targets":len(facts),"rows":rows,"src_mtime":src_mtime,
+        "release_gate":"PASS" if gate else "FAIL","violated":len(violated),"unexercised":len(unex),"awaiting_rescan":len(resc)})
+    L=["# RELEASE - effect-based fix verification (timestamps not used)","",
+       f"- targets (newest report per site): {len(facts)}",
+       f"- **RELEASE GATE: {'PASS' if gate else 'FAIL'}**  violated={len(violated)} awaiting_rescan={len(resc)} unexercised={len(unex)}","",
+       "| fix | status | applicable | violations | demonstrations |","|---|---|---|---|---|"]
+    for r in rows:
+        L.append(f"| {r['fix']} | **{r['status']}** | {r['applicable']} | {len(r['violations'])} | {len(r['demonstrations'])} |")
+    L+=["","## Violations / awaiting re-scan (per newest report)"]
+    for r in rows:
+        for j,p in r["violations"]: L.append(f"- {r['fix']}: {j[:8]} {p}")
+    L+=["","## Unexercised (need a targeted scan)"]
+    L+=[f"- {r['fix']}" for r in unex] or ["- none"]
+    (Path(a.audit)/"RELEASES.md").write_text("\n".join(L),encoding="utf-8")
+    print(f"[RELEASE] targets={len(facts)} violated={len(violated)} awaiting_rescan={len(resc)} unexercised={len(unex)} GATE {'PASS' if gate else 'FAIL'}")
+    for r in rows: print(f"   {r['fix']:24} {r['status']:12} applicable={r['applicable']:3} V={len(r['violations'])} D={len(r['demonstrations'])}")
+
+PHASES["release"]=release
+if "release" not in ORDER: ORDER.append("release")
+
+
+# ---------------- REGRESS: capability regression ledger (x must still work with y) ----------------
+CAP_PIX = re.compile(r"^- `(\d{6,20})` — sources: ([^\(]+)\((\d+) hit", re.M)
+CAP_CENSUS = re.compile(r"\*\*Pixel census:\*\*\s*(\d+) found;\s*(\d+) confirmed;\s*(\d+) transmitting;\s*(\d+) dormant")
+CAP_CENSUS2 = re.compile(r"`pixel_census`:\s*(\d+) pixel ID\(s\) found;\s*(\d+) confirmed live;\s*(\d+) transmitting;\s*(\d+) dormant")
+CAP_TR = re.compile(r"\*\*Server-call \(`/tr`\) transmissions:\*\*\s*(\d+)")
+CAP_GRADE = re.compile(r"\*\*Evidence grade:\*\*\s*(\S+)")
+CAP_ITEMS = re.compile(r"`items_added_verified`:\s*(\d+)")
+CAP_STEPS = re.compile(r"`funnel_steps`:\s*(\[.*?\])\s*$", re.M)
+CAP_EVENTS = re.compile(r"`observed_events`:\s*(\[[^\]]*\])")
+
+def _caps(md, st):
+    import ast as _a
+    c={}
+    c["pixels"]={m.group(1) for m in CAP_PIX.finditer(md)}
+    pid=st.get("detected_pixel_id")
+    if pid: c["pixels"].add(str(pid))
+    for m in re.finditer(r"`detected_pixel_id`:\s*(\d{6,20})", md): c["pixels"].add(m.group(1))
+    c["sources"]=sorted({s.strip() for m in CAP_PIX.finditer(md) for s in m.group(2).split(",") if s.strip()})
+    cm=CAP_CENSUS.search(md) or CAP_CENSUS2.search(md)
+    c["census_total"]=int(cm.group(1)) if cm else 0
+    c["census_transmitting"]=int(cm.group(3)) if cm else 0
+    tm=CAP_TR.search(md); c["tr"]=int(tm.group(1)) if tm else 0
+    gm=CAP_GRADE.search(md); c["grade"]=gm.group(1) if gm else "n/a"
+    c["items"]=max([int(x) for x in CAP_ITEMS.findall(md)] or [0])
+    steps=[]
+    sm=CAP_STEPS.search(md)
+    if sm:
+        try: steps=_a.literal_eval(sm.group(1))
+        except Exception: steps=[]
+    c["steps"]=len(steps) if isinstance(steps,list) else 0
+    c["statuses"]=sorted({s.get("status") for s in steps if isinstance(s,dict) and s.get("status")}) if isinstance(steps,list) else []
+    c["checkout"]=any(isinstance(s,dict) and s.get("status")=="checkout_clicked" and s.get("success") for s in steps) if isinstance(steps,list) else False
+    ev=set()
+    for m in CAP_EVENTS.finditer(md):
+        try:
+            for e in _a.literal_eval(m.group(1)):
+                if isinstance(e,str): ev.add(e.lower())
+        except Exception: pass
+    c["events"]=sorted(ev)
+    c["platform"]=st.get("platform"); c["conf"]=st.get("confidence")
+    c["pevidence"]=len(st.get("platform_evidence") or [])
+    c["emails"]=len(st.get("discovered_emails") or ([st["contact_email"]] if st.get("contact_email") else []))
+    c["funnel_status"]=st.get("funnel_status")
+    return c
+
+SCALARS_DOWN = {"census_total","census_transmitting","tr","items","steps","pevidence","emails","conf"}
+def regress(a):
+    per={}
+    for sj in sorted(Path(a.output).rglob("status.json")):
+        for r in (jl(sj.parent,"status.json").get("results") or []):
+            mdp=sj.parent/str(r.get("page_id"))/"teardown.md"; md=rd(mdp)
+            if not md: continue
+            site=str(r.get("page_name") or r.get("page_id"))
+            mt=mdp.stat().st_mtime if mdp.exists() else 0
+            per.setdefault(site,[]).append((mt, sj.parent.name, r.get("page_id"), _caps(md,r)))
+    rows=[]; lost_total=0
+    for site, runs in sorted(per.items()):
+        runs.sort(key=lambda x:x[0])
+        if len(runs)<2:
+            rows.append({"site":site,"verdict":"NO_BASELINE","runs":len(runs),"lost":[],"gained":[],
+                         "newest":runs[-1][1],"prev":None}); continue
+        prev, cur = runs[-2], runs[-1]
+        lost=[]; gained=[]
+        pa,ca = prev[3],cur[3]
+        gone=sorted(pa["pixels"]-ca["pixels"])
+        if gone: lost.append("PIXELS_LOST:"+",".join(gone))
+        newp=sorted(ca["pixels"]-pa["pixels"])
+        if newp: gained.append("PIXELS_GAINED:"+",".join(newp))
+        gs=sorted(set(pa["sources"])-set(ca["sources"]))
+        if gs: lost.append("SOURCES_LOST:"+",".join(gs))
+        ge=sorted(set(pa["events"])-set(ca["events"]))
+        if ge: lost.append("EVENTS_LOST:"+",".join(ge))
+        gst=sorted(set(pa["statuses"])-set(ca["statuses"]))
+        if gst: lost.append("FUNNEL_STAGES_LOST:"+",".join(gst))
+        if pa["checkout"] and not ca["checkout"]: lost.append("CHECKOUT_LOST")
+        if pa["grade"]!="n/a" and ca["grade"]=="n/a": lost.append("GRADE_LOST")
+        for k in SCALARS_DOWN:
+            if (ca.get(k) or 0) < (pa.get(k) or 0): lost.append(f"{k.upper()}_DOWN:{pa[k]}->{ca[k]}")
+        for k in SCALARS_DOWN:
+            if (ca.get(k) or 0) > (pa.get(k) or 0): gained.append(f"{k.upper()}_UP:{pa[k]}->{ca[k]}")
+        if ca["grade"]!="n/a" and pa["grade"]=="n/a": gained.append("GRADE_GAINED")
+        if ca["checkout"] and not pa["checkout"]: gained.append("CHECKOUT_GAINED")
+        v = "REGRESSED" if lost else ("IMPROVED" if gained else "STABLE")
+        lost_total += len(lost)
+        rows.append({"site":site,"verdict":v,"runs":len(runs),"lost":lost,"gained":gained,
+                     "newest":cur[1],"prev":prev[1],"newest_page":cur[2],"prev_page":prev[2]})
+    reg=[r for r in rows if r["verdict"]=="REGRESSED"]
+    gate = not reg
+    jw(a.audit,"regress.json",{"sites":len(rows),"regressed":len(reg),"push_gate":"PASS" if gate else "FAIL","rows":rows})
+    L=["# REGRESS - capability regression ledger (x must still work with y)","",
+       f"- sites with >=2 runs compared: {sum(1 for r in rows if r['prev'])}",
+       f"- REGRESSED sites: {len(reg)}",
+       f"- **PUSH GATE: {'PASS' if gate else 'FAIL'}**","",
+       "| site | verdict | runs | prev job | newest job | lost | gained |","|---|---|---|---|---|---|---|"]
+    for r in rows:
+        L.append(f"| {r['site']} | **{r['verdict']}** | {r['runs']} | {str(r['prev'])[:8]} | {r['newest'][:8]} | {'; '.join(r['lost']) or '-'} | {'; '.join(r['gained']) or '-'} |")
+    L+=["","## Regression detail - inspect these exact job pairs"]
+    for r in reg:
+        L.append(f"- {r['site']}: {r['prev']}/{r['prev_page']}  ->  {r['newest']}/{r['newest_page']}")
+        for x in r["lost"]: L.append(f"    LOST {x}")
+    (Path(a.audit)/"REGRESSION.md").write_text("\n".join(L),encoding="utf-8")
+    print(f"[REGRESS] sites={len(rows)} regressed={len(reg)} lost_flags={lost_total} GATE {'PASS' if gate else 'FAIL'}")
+    for r in rows:
+        print(f"   {r['site'][:28]:28} {r['verdict']:11} lost={len(r['lost'])} gained={len(r['gained'])}")
+        for x in r["lost"]: print(f"      LOST {x}")
+
+PHASES["regress"]=regress
+if "regress" not in ORDER: ORDER.append("regress")
+
+
+# ---------------- DIAGNOSE: one-command engineering dossier for PH-01..PH-05 ----------------
+ANCHOR_GROUPS = {
+ "cart_url_producers": [r"def _find_cart_url", r"return full", r"goto\(", r"/cart", r"/basket"],
+ "cart_count_reader":  [r"def _read_cart_count", r"const sels =", r"parseInt\(m\[0\]"],
+ "atc_verify_chain":   [r"def _verify_success", r"def _attempt_add_to_cart", r"navigated =", r"count_changed ="],
+ "variant_selection":  [r"def _try_select_variant", r"chip_selectors", r"select_option", r"custom-select"],
+ "checkout_selectors": [r"name=.checkout", r"proceed-to-checkout", r"checkout_button", r"Step 4"],
+ "consent_cmp":        [r"def _handle_consent", r"cmp_context =", r"pats = \[", r"cky", r"onetrust", r"Cookiebot"],
+ "tealium_static":     [r"utag", r"TEALIUM", r"_resolve_gtm_container_pixels"],
+ "settle_loop":        [r"final_settle", r"FINAL_TR_SETTLE"],
+ "leak_generators":    [r"browser_add_to_cart_missing", r"browser_initiate_checkout_missing", r"measurement_gate", r"scope_note"],
+ "census_grade":       [r"PIXEL_CENSUS", r"pixel_evidence_grade", r"network_transmission", r"def .*census"],
+ "counters":           [r"fbq_unique_call_count", r"facebook_tr", r"meta_tr_events", r"Browser calls captured"],
+ "dormant_platforms":  [r"woocommerce", r"bigcommerce", r"magento", r"nextjs_headless", r"pandectes", r"cart/add\.js", r"quiz"],
+}
+def diagnose(a):
+    files=[str(p).replace("\\","/") for p in pyfiles(a.src)]
+    text={f:rd(f) for f in files}
+    groups={}
+    for g,pats in ANCHOR_GROUPS.items():
+        hits=[]
+        for pat in pats:
+            rx=re.compile(pat)
+            for f in files:
+                for i,line in enumerate(text[f].splitlines(),1):
+                    if rx.search(line):
+                        hits.append({"pattern":pat,"file":f,"line":i,"code":line.strip()[:150]})
+        groups[g]=hits
+    RG=jl(a.audit,"regress.json"); RL=jl(a.audit,"release.json")
+    reg=[r for r in RG.get("rows",[]) if r.get("verdict")=="REGRESSED"]
+    vio=[r for r in RL.get("rows",[]) if r.get("status")=="VIOLATED"]
+    resc=[r for r in RL.get("rows",[]) if r.get("status")=="AWAITING_RESCAN"]
+    ver=[r for r in RL.get("rows",[]) if r.get("status")=="VERIFIED"]
+    cmds=[]
+    for r in reg:
+        cmds.append(f"python -m json.tool output/{r['newest']}/status.json")
+        cmds.append(f"sed -n '1,90p' output/{r['newest']}/{r.get('newest_page')}/teardown.md")
+    for r in vio:
+        for j,p in r.get("fresh_violations",[]) or r.get("violations",[]):
+            cmds.append(f"sed -n '1,90p' output/{j}/{p}/teardown.md")
+    cmds=sorted(set(cmds))
+    jw(a.audit,"diagnose.json",{"anchors":groups,"regressed":reg,"violated":vio,
+        "awaiting_rescan":resc,"verified":[r["fix"] for r in ver],"commands":cmds})
+    L=["# DOSSIER - complete engineering brief for PH-01..PH-05","",
+       "## A. Verified fixes (do not touch)"]
+    L+=[f"- {r['fix']} (demonstrated {len(r['demonstrations'])})" for r in ver] or ["- none"]
+    L+=["","## B. VIOLATED on post-patch reports (real code failure)"]
+    for r in vio:
+        L.append(f"- {r['fix']}: applicable={r['applicable']}")
+        for j,p in (r.get("fresh_violations") or []): L.append(f"    job {j} page {p}")
+    if not vio: L.append("- none")
+    L+=["","## C. Capability regressions (x broke y) - exact job pairs"]
+    for r in reg:
+        L.append(f"- {r['site']}: {r['prev']}/{r.get('prev_page')} -> {r['newest']}/{r.get('newest_page')}")
+        for x in r["lost"]: L.append(f"    LOST {x}")
+    if not reg: L.append("- none")
+    L+=["","## D. Awaiting re-scan (fix applied, not yet exercised)"]
+    L+=[f"- {r['fix']} (V={len(r['violations'])} D={len(r['demonstrations'])})" for r in resc] or ["- none"]
+    L+=["","## E. Source anchors by subsystem (file:line, live-parsed)"]
+    for g,hits in groups.items():
+        L.append(f"### {g}  ({len(hits)} sites)")
+        for h in hits[:14]: L.append(f"- {h['file']}:{h['line']}  `{h['code']}`")
+        if len(hits)>14: L.append(f"- … {len(hits)-14} more in diagnose.json")
+    L+=["","## F. Exact commands to close the remaining evidence gaps"]
+    L+=[f"    {c}" for c in cmds] or ["- none"]
+    (Path(a.audit)/"DOSSIER.md").write_text("\n".join(L),encoding="utf-8")
+    print(f"[DIAGNOSE] anchors={sum(len(v) for v in groups.values())} groups={len(groups)}")
+    print(f"[DIAGNOSE] verified={len(ver)} violated={len(vio)} awaiting_rescan={len(resc)} regressed_sites={len(reg)}")
+    print(f"[DIAGNOSE] evidence commands={len(cmds)} -> DOSSIER.md / diagnose.json")
+    for g,hits in groups.items(): print(f"   {g:20} {len(hits):4} sites")
+
+PHASES["diagnose"]=diagnose
+if "diagnose" not in ORDER: ORDER.append("diagnose")
+
+
+# ---------------- UNIVERSAL: extend commerce coverage + dossier anchors (additive) ----------------
+COMMERCE_PACK.update({
+ "universal_cta_roles":   ["get_by_role","role=\"button\"","role='button'","aria-label","input[type=\"submit\"]","type='submit'"],
+ "cta_i18n":              ["ajouter au panier","in den warenkorb","carrito","carrello","winkelwagen","carrinho","sepete"],
+ "sticky_bar":            ["sticky","position: fixed","position:fixed","scrollIntoView","scroll_into_view","IntersectionObserver","sticky-atc"],
+ "stock_schema_org":      ["InStock","OutOfStock","SoldOut","PreOrder","BackOrder","availability","ItemAvailability"],
+ "stock_platform_json":   ["available","is_in_stock","stock_status","is_salable","salable","inventory_quantity","variants"],
+ "stock_skip_logic":      ["sold_out","sold out","notify me","unavailable","skip_sold_out"],
+ "overlay_dismissal":     ["role=\"dialog\"","role='dialog'","aria-modal","dismiss","no thanks","maybe later","close-button","backdrop","z-index","Escape"],
+ "overlay_vendors":       ["klaviyo","privy","justuno","optinmonster","wisepops","mailchimp","age-gate","country-selector","intercom","tawk","zendesk"],
+ "shadow_iframe":         ["shadowRoot","shadow_root","content_frame","frame_locator","iframe"],
+ "actionability":         ["scroll_into_view_if_needed","force=True","trial=True","expect_response","wait_for","is_visible","element_from_point"],
+ "variant_universal":     ["data-attr-value","swatch","role='radio'","role=\"radio\"","custom-select","option","data-variant-id","data-product-attribute"],
+ "checkout_universal":    ["proceed-to-checkout","place order","secure checkout","continue to payment","check out","checkout-button"],
+ "competitor_intel":      ["competitor","benchmark_from_ads","competitor_benchmark","Relevant competitors","competitor_relevance"],
+ "creative_longevity":    ["ad_delivery_start_time","longevity","longest-running","active_ad_count","ad_creative_bodies"],
+ "retarget_markers":      ["retarget_markers_observed","prospecting_markers_observed","sampled_active_ads"],
+})
+ANCHOR_GROUPS.update({
+ "competitor_intel":     [r"def benchmark_from_ads", r"competitor_benchmark", r"Relevant competitors", r"Filtered low-value", r"competitor_relevance", r"def .*competitor"],
+ "creative_longevity":   [r"ad_delivery_start_time", r"longest-running", r"longevity", r"active_ad_count", r"ad_creative_bodies"],
+ "universal_cta":        [r"get_by_role", r"role=.button", r"aria-label", r"ATC_RE", r"NEG_RE", r"input\[type=.submit"],
+ "sticky_and_scroll":    [r"sticky", r"scroll_into_view", r"scrollIntoView", r"IntersectionObserver", r"mouse\.wheel", r"scrollBy"],
+ "stock_availability":   [r"InStock", r"OutOfStock", r"SoldOut", r"PreOrder", r"BackOrder", r"is_in_stock", r"stock_status", r"is_salable", r"\bavailable\b", r"inventory_quantity", r"sold out", r"notify me"],
+ "overlay_triage":       [r"role=.dialog", r"aria-modal", r"dismiss", r"no thanks", r"backdrop", r"z-index", r"Escape", r"klaviyo", r"privy", r"justuno", r"optinmonster", r"age.?gate", r"country.?selector"],
+ "shadow_iframe":        [r"shadowRoot", r"shadow_root", r"content_frame", r"frame_locator", r"shadow_hosts"],
+ "actionability":        [r"force=True", r"trial=True", r"scroll_into_view_if_needed", r"element_from_point", r"is_visible\(timeout"],
+})
+
+
+# ---------------- INVESTIGATE: read-only, complete PH-01..PH-05 evidence in one pass ----------------
+INV_PATTERNS = [
+ ("signals_config", re.compile(r"signals/config/(\d{6,20})")),
+ ("tr_query_id",    re.compile(r"facebook\.com/tr/?\?[^\"'\s]*?[?&]id=(\d{6,20})")),
+ ("fbq_init",       re.compile(r"fbq\(\s*['\"]init['\"]\s*,\s*['\"](\d{6,20})['\"]")),
+ ("pixel_id_json",  re.compile(r"['\"](?:pixelId|pixel_id)['\"]\s*:\s*['\"]?(\d{6,20})")),
+]
+def _deep_ids(blob, max_depth=4):
+    from urllib.parse import unquote as _u
+    found={}; seen=set(); frontier=[(blob,0)]
+    while frontier:
+        s,d=frontier.pop()
+        if s in seen or d>max_depth: continue
+        seen.add(s)
+        for name,rx in INV_PATTERNS:
+            for m in rx.finditer(s): found.setdefault(m.group(1),set()).add(name)
+        if "%" in s:
+            u=_u(s)
+            if u!=s: frontier.append((u,d+1))
+    return {k:sorted(v) for k,v in found.items()}
+
+INV_KV = re.compile(r"^\s*-\s+`([a-z_]+)`:\s*(.+)$")
+def _run_facts(md, st):
+    import ast as _a
+    f={"platform":st.get("platform"),"conf":st.get("confidence"),
+       "pevidence":st.get("platform_evidence") or [],"fs":st.get("funnel_status"),
+       "leaks":st.get("leak_count"),"recovery":st.get("estimated_recovery"),
+       "items":0,"steps":[],"declared_ids":set(),"grade":"n/a","tr":0,"transmitting":0,"total":0}
+    for line in md.splitlines():
+        m=INV_KV.match(line)
+        if not m: continue
+        k,v=m.group(1),m.group(2).strip()
+        try: val=_a.literal_eval(v)
+        except Exception: val=v
+        if k=="funnel_steps" and isinstance(val,list): f["steps"]=val
+        elif k=="items_added_verified" and isinstance(val,int): f["items"]=max(f["items"],val)
+        elif k=="detected_pixel_id" and val not in (None,"None"): f["declared_ids"].add(str(val))
+    for m in re.finditer(r"^- `(\d{6,20})` — sources:", md, re.M): f["declared_ids"].add(m.group(1))
+    g=re.search(r"\*\*Evidence grade:\*\*\s*(\S+)",md);  f["grade"]=g.group(1) if g else "n/a"
+    t=re.search(r"\*\*Server-call \(`/tr`\) transmissions:\*\*\s*(\d+)",md); f["tr"]=int(t.group(1)) if t else 0
+    c=re.search(r"`pixel_census`:\s*(\d+) pixel ID\(s\) found;\s*(\d+) confirmed live;\s*(\d+) transmitting",md)
+    if c: f["total"],f["transmitting"]=int(c.group(1)),int(c.group(3))
+    f["checkout"]=any(isinstance(s,dict) and s.get("status")=="checkout_clicked" and s.get("success") for s in f["steps"])
+    f["stages"]=sorted({s.get("status") for s in f["steps"] if isinstance(s,dict) and s.get("status")})
+    return f
+
+def investigate(a):
+    sites={}
+    for sj in sorted(Path(a.output).rglob("status.json")):
+        for r in (jl(sj.parent,"status.json").get("results") or []):
+            base=sj.parent/str(r.get("page_id"))
+            md=rd(base/"teardown.md"); ev=rd(base/"evidence.json")
+            if not md: continue
+            f=_run_facts(md,r)
+            f["recoverable"]=_deep_ids(md+chr(10)+ev)
+            f["missed"]=sorted(set(f["recoverable"])-f["declared_ids"])
+            f["job"]=sj.parent.name; f["page"]=r.get("page_id")
+            f["mt"]=base.joinpath("teardown.md").stat().st_mtime if base.joinpath("teardown.md").exists() else 0
+            site=str(r.get("page_name") or r.get("page_id"))
+            sites.setdefault(site,[]).append(f)
+    for s in sites: sites[s].sort(key=lambda x:x["mt"])
+    deltas=[]
+    for site,runs in sorted(sites.items()):
+        if len(runs)<2: continue
+        p,c=runs[-2],runs[-1]; lost=[]; gained=[]
+        if p["platform"]!=c["platform"] or (p["conf"] or 0)>(c["conf"] or 0):
+            lost.append(f"PLATFORM:{p['platform']}@{p['conf']}->{c['platform']}@{c['conf']}")
+        if p["pevidence"] and not c["pevidence"]: lost.append("PLATFORM_EVIDENCE_EMPTY")
+        gone=sorted(p["declared_ids"]-c["declared_ids"])
+        if gone: lost.append("PIXELS_LOST:"+",".join(gone))
+        if c["total"]<p["total"]: lost.append(f"CENSUS:{p['total']}->{c['total']}")
+        if c["tr"]<p["tr"]: lost.append(f"TR:{p['tr']}->{c['tr']}")
+        if p["checkout"] and not c["checkout"]: lost.append("CHECKOUT_LOST")
+        if p["grade"]!="n/a" and c["grade"]=="n/a": lost.append("GRADE_LOST")
+        if len(c["steps"])<len(p["steps"]): lost.append(f"STEPS:{len(p['steps'])}->{len(c['steps'])}")
+        if c["items"]<p["items"]: lost.append(f"ITEMS:{p['items']}->{c['items']}")
+        new=sorted(c["declared_ids"]-p["declared_ids"])
+        if new: gained.append("PIXELS_GAINED:"+",".join(new))
+        if c["total"]>p["total"]: gained.append(f"CENSUS:{p['total']}->{c['total']}")
+        if c["checkout"] and not p["checkout"]: gained.append("CHECKOUT_GAINED")
+        deltas.append({"site":site,"prev":p["job"],"newest":c["job"],"lost":lost,"gained":gained,
+                       "recoverable_now":sorted(c["recoverable"]),"missed_now":c["missed"]})
+    nav={"constructed":[],"discovered":[]}
+    CONSTRUCT=re.compile(r"""(for\s+\w+\s+in\s+\(["']/(?:cart|products?|checkout|basket)|probe_path|BRUTE|brute_paths|js_files\s*=|urljoin\(\s*\w+\s*,\s*["']/(?:cart|products?|checkout|basket))""")
+    CSS_SEL=re.compile(r"\[href|querySelector|locator\(|selectors\s*=")
+    DISCOVER=re.compile(r"(sitemap|robots\.txt|products\.json|wp-json/wc/store|querySelectorAll\(['\"]a\[href|_discover_product_candidates|_find_cart_url|get_attribute\(['\"]href)")
+    for p in pyfiles(a.src):
+        f=str(p).replace("\\","/")
+        for i,l in enumerate(rd(p).splitlines(),1):
+            if CONSTRUCT.search(l) and not CSS_SEL.search(l): nav["constructed"].append(f"{f}:{i}  {l.strip()[:120]}")
+            if DISCOVER.search(l):  nav["discovered"].append(f"{f}:{i}  {l.strip()[:120]}")
+    fab=[]
+    for site,runs in sorted(sites.items()):
+        c=runs[-1]
+        if c["checkout"] and "homepage_only"==c["fs"]: fab.append((site,c["job"],"FUNNEL_STATUS_CONTRADICTS_WALK"))
+        if c["total"]==0 and c["recoverable"]: fab.append((site,c["job"],"CENSUS_ZERO_BUT_IDS_RECOVERABLE:"+",".join(sorted(c["recoverable"]))))
+        if c["grade"]=="n/a" and c["transmitting"]>0: fab.append((site,c["job"],"GRADE_UNSET_DESPITE_TRANSMISSION"))
+        if (c["conf"] or 0)<0.8 and c["leaks"] and c["recovery"] and "unquantified" not in str(c["recovery"]):
+            fab.append((site,c["job"],"LOW_CONF_BUT_PRICED_RECOVERY"))
+    for _s,_runs in sites.items():  # ale_ids_norm
+        for _r in _runs:
+            if isinstance(_r.get("declared_ids"),set): _r["declared_ids"]=sorted(_r["declared_ids"])
+    jw(a.audit,"investigate.json",{"sites":{s:[{k:v for k,v in r.items() if k not in ("steps",)} for r in runs] for s,runs in sites.items()},
+        "deltas":deltas,"navigation":nav,"fabrication":fab})
+    L=["# INVESTIGATION - complete PH-01..PH-05 evidence (read-only)","",
+       f"- sites with run history: {len(sites)}   multi-run sites: {len(deltas)}","",
+       "## A. Capability deltas (newest vs previous) - the x/y ledger"]
+    for d in deltas:
+        L.append(f"### {d['site']}   {d['prev'][:8]} -> {d['newest'][:8]}")
+        L+=[f"- LOST {x}" for x in d["lost"]] or ["- LOST none"]
+        L+=[f"- GAINED {x}" for x in d["gained"]]
+        if d["missed_now"]: L.append(f"- **IDS RECOVERABLE BUT NOT DECLARED: {', '.join(d['missed_now'])}**")
+    L+=["","## B. Pixel IDs recoverable from EXISTING evidence (union of all carriers)"]
+    for site,runs in sorted(sites.items()):
+        c=runs[-1]
+        L.append(f"- {site}: declared={sorted(c['declared_ids']) or '[]'} recoverable={ {k:v for k,v in c['recoverable'].items()} }")
+    L+=["","## C. Navigation: constructed URLs (blind hunting) vs discovery mechanisms",
+        f"- constructed sites: {len(nav['constructed'])}",f"- discovery sites: {len(nav['discovered'])}"]
+    L+=[f"- CONSTRUCT {x}" for x in nav["constructed"][:25]]
+    L+=[f"- DISCOVER  {x}" for x in nav["discovered"][:25]]
+    L+=["","## D. Fabrication / credibility findings (newest report per site)"]
+    L+=[f"- {s} {j[:8]}: {k}" for s,j,k in fab] or ["- none"]
+    L+=["","## E. Exact commands to read the offending reports"]
+    cmds=sorted({f"sed -n '1,120p' output/{d['newest']}/status.json" for d in deltas if d["lost"]})
+    L+=[f"    {c}" for c in cmds]
+    (Path(a.audit)/"INVESTIGATION.md").write_text("\n".join(L),encoding="utf-8")
+    print(f"[INVESTIGATE] sites={len(sites)} multi_run={len(deltas)} nav_constructed={len(nav['constructed'])} nav_discovery={len(nav['discovered'])} fabrication={len(fab)}")
+    for d in deltas:
+        print(f"   {d['site'][:26]:26} lost={len(d['lost'])} gained={len(d['gained'])} missed_ids={len(d['missed_now'])}")
+        for x in d["lost"]: print(f"      LOST {x}")
+    for s,j,k in fab: print(f"   FAB {s[:24]:24} {j[:8]} {k}")
+
+PHASES["investigate"]=investigate
+if "investigate" not in ORDER: ORDER.append("investigate")
+
+
+# ---------------- PLAN: corrected findings + union pixel registry + PH-01..05 worklist ----------------
+def _grade_of(md):
+    m=re.search(r"^\s*-\s+`pixel_evidence_grade`:\s*(\S+)", md, re.M)
+    if m and m.group(1) not in ("None","null"): return m.group(1)
+    m=re.search(r"\*\*Evidence grade:\*\*\s*(\S+)", md)
+    return m.group(1) if m else "n/a"
+
+PLAN_WORK = [
+ ("W1","PH-01","redaction destroys pixel IDs","redaction fn"),
+ ("W2","PH-01","pixel union not persisted","l2_probe 1030-1060"),
+ ("W3","PH-01","grade not derived from census","l2_probe 4630-4652"),
+ ("W4","PH-01","priced recovery on low confidence","recovery fn"),
+ ("W5","PH-01","telemetry volume decline","l2_probe 4350-4372"),
+ ("W6","PH-01","platform identity loss","platform_fingerprint"),
+ ("W7","PH-02","low-conf platform fixes emitted","forge.py:152"),
+ ("W8","PH-04","constructed endpoints fired blindly","l2_probe 5188/5220/5238/5266"),
+ ("W9","PH-04","final_settle zero-yield","l2_probe 4357-4366"),
+ ("W10","PH-05","sitemap product enum skipped","l2_probe 4015-4045"),
+ ("W11","PH-05","variant chips miss custom-select","l2_probe 2959"),
+ ("W12","PH-05","woo/atc_ajax/pandectes/quiz coverage","COMMERCE coverage list"),
+]
+def _ids_of(v):  # ale_ids_norm
+    if v is None: return []
+    if isinstance(v,(list,tuple,set)): items=list(v)
+    elif isinstance(v,str):
+        s=v.strip()
+        if s[:1] in ('{','[','('):
+            try:
+                import ast as _a
+                lit=_a.literal_eval(s)
+                items=list(lit) if isinstance(lit,(list,tuple,set)) else [s]
+            except Exception:
+                items=re.findall(r'[0-9]{6,20}', s) + re.findall(r'[[][a-z-]+[]]', s)
+        else: items=[s]
+    else: items=[str(v)]
+    return [str(x).strip() for x in items if str(x).strip()]
+
+def plan(a):
+    IV=jl(a.audit,"investigate.json"); sites=IV.get("sites",{})
+    reg={}; redact=[]; grade_fp=0; rows=[]
+    for site,runs in sorted(sites.items()):
+        union={}
+        for r in runs:
+            for pid in (r.get("recoverable") or {}):
+                union.setdefault(pid,set()).update(r["recoverable"][pid])
+            for pid in _ids_of(r.get("declared_ids")):
+                if "redacted" in str(pid): redact.append((site,r.get("job"),str(pid)))
+                else: union.setdefault(str(pid),set()).add("declared")
+        newest=runs[-1]
+        declared={d for d in _ids_of(newest.get("declared_ids")) if "redacted" not in d}
+        missed=sorted(set(union)-declared)
+        reg[site]={"union":{k:sorted(v) for k,v in union.items()},"declared":sorted(declared),
+                   "missed":missed,"total":len(union)}
+        md=rd(Path(a.output)/str(newest.get("job"))/str(newest.get("page"))/"teardown.md")
+        g=_grade_of(md)
+        if g!="n/a" and (newest.get("transmitting") or 0)>0: grade_fp+=1
+        rows.append({"site":site,"job":newest.get("job"),"grade":g,"total_ids":len(union),
+                     "declared":len(declared),"missed":missed})
+    jw(a.audit,"plan.json",{"registry":reg,"redaction_defects":redact,
+        "grade_false_positives_retracted":grade_fp,"work":PLAN_WORK,"rows":rows})
+    L=["# PLAN - PH-01..PH-05 complete worklist (evidence-backed)","",
+       f"- sites: {len(reg)}",
+       f"- REDACTION DEFECTS (pixel field contains redaction token): {len(redact)}",
+       f"- grade flags retracted by corrected reader: {grade_fp}","",
+       "## A. Union pixel registry - every ID ever observed, per site","",
+       "| site | total | declared | missed |","|---|---|---|---|"]
+    for r in rows:
+        L.append(f"| {r['site']} | {r['total_ids']} | {r['declared']} | {', '.join(r['missed']) or '-'} |")
+    L+=["","## B. Redaction defects (credibility)"]
+    L+=[f"- {s} {str(j)[:8]}: {v}" for s,j,v in redact] or ["- none"]
+    L+=["","## C. Worklist"]
+    L+= [f"- {i} [{ph}] {d}  anchor: {an}" for i,ph,d,an in PLAN_WORK]
+    (Path(a.audit)/"PLAN.md").write_text("\n".join(L),encoding="utf-8")
+    print(f"[PLAN] sites={len(reg)} redaction_defects={len(redact)} grade_flags_retracted={grade_fp}")
+    for r in rows:
+        if r["missed"]: print(f"   {r['site'][:26]:26} total={r['total_ids']} declared={r['declared']} missed={len(r['missed'])}")
+    for s,j,v in redact: print(f"   REDACT {s[:24]:24} {str(j)[:8]} {v}")
+
+PHASES["plan"]=plan
+if "plan" not in ORDER: ORDER.append("plan")
+
+
+# ---------------- FORENSIC: read-only damage report ----------------
+FORE_MARK = re.compile(r"\bale_[a-z0-9_]+\b")
+
+def _scopes(tree):
+    parent={}
+    for n in ast.walk(tree):
+        for c in ast.iter_child_nodes(n): parent[c]=n
+    def bound(fn):
+        b=set()
+        a=getattr(fn,"args",None)
+        if a:
+            for arg in list(a.args)+list(getattr(a,"kwonlyargs",[]))+list(getattr(a,"posonlyargs",[])): b.add(arg.arg)
+            if a.vararg: b.add(a.vararg.arg)
+            if a.kwarg: b.add(a.kwarg.arg)
+        for n in ast.walk(fn):
+            if isinstance(n,ast.Name) and isinstance(n.ctx,(ast.Store,ast.Del)): b.add(n.id)
+            elif isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)): b.add(n.name)
+            elif isinstance(n,(ast.Import,ast.ImportFrom)):
+                for al in n.names: b.add((al.asname or al.name).split(".")[0])
+            elif isinstance(n,ast.ExceptHandler) and n.name: b.add(n.name)
+        cur=parent.get(fn)
+        while cur is not None:
+            if isinstance(cur,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                for arg in list(cur.args.args)+list(getattr(cur.args,"kwonlyargs",[])): b.add(arg.arg)
+                for n in ast.walk(cur):
+                    if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Store): b.add(n.id)
+                    elif isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)): b.add(n.name)
+            cur=parent.get(cur)
+        return b
+    return parent,bound
+
+def _owner(parent,node):
+    cur=node
+    while cur is not None:
+        if isinstance(cur,(ast.FunctionDef,ast.AsyncFunctionDef)): return cur
+        cur=parent.get(cur)
+    return None
+
+def forensic(a):
+    import subprocess
+    def git(c):
+        return subprocess.run("git "+c,shell=True,capture_output=True,text=True).stdout or ""
+    diffstat=git("diff --stat")
+    markers=[]; unbound=[]; dupes=[]; lost=[]
+    WATCH={"slot","ids","merged_log","result","page","out","s"}
+    for p in pyfiles(a.src):
+        f=str(p).replace("\\","/"); txt=rd(f)
+        if not txt: continue
+        try: tree=ast.parse(txt)
+        except SyntaxError as e:
+            unbound.append({"file":f,"line":e.lineno or 0,"kind":"SYNTAX_ERROR","detail":e.msg}); continue
+        parent,bound=_scopes(tree)
+        byline={}
+        for n in ast.walk(tree):
+            ln=getattr(n,"lineno",None)
+            if ln is not None: byline.setdefault(ln,n)
+        seen={}
+        for i,line in enumerate(txt.splitlines(),1):
+            for m in FORE_MARK.finditer(line):
+                nm=m.group(0); node=byline.get(i)
+                fn=_owner(parent,node) if node is not None else None
+                markers.append({"file":f,"line":i,"marker":nm,"scope":fn.name if fn else "<module>"})
+                seen.setdefault(nm,[]).append(i)
+        for nm,lines in seen.items():
+            if len(lines)>1: dupes.append({"file":f,"marker":nm,"lines":lines})
+        for fn in [n for n in ast.walk(tree) if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))]:
+            seg=ast.get_source_segment(txt,fn) or ""
+            if not FORE_MARK.search(seg): continue
+            b=bound(fn)
+            for n in ast.walk(fn):
+                if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Load) and n.id in WATCH and n.id not in b:
+                    unbound.append({"file":f,"line":n.lineno,"kind":"UNBOUND_IN_PATCHED_SCOPE",
+                                    "detail":fn.name+": '"+n.id+"' not bound in scope"})
+        hd=git('show HEAD:"'+f+'"')
+        if hd:
+            for nm in sorted(set(FORE_MARK.findall(hd))):
+                if nm not in txt: lost.append({"file":f,"marker":nm})
+    gate=(not unbound) and (not dupes)
+    jw(a.audit,"forensic.json",{"diffstat":diffstat,"markers":markers,"unbound":unbound,
+        "duplicate_markers":dupes,"markers_lost_vs_HEAD":lost,"gate":"CLEAN" if gate else "DAMAGE"})
+    L=["# FORENSIC - read-only damage report","",
+       "## A. Uncommitted changes","```",diffstat or "(clean)","```","",
+       "## B. Markers in source: "+str(len(markers)),
+       "| file | line | marker | scope |","|---|---|---|---|"]
+    for m in markers: L.append("| "+m["file"]+" | "+str(m["line"])+" | "+m["marker"]+" | "+m["scope"]+" |")
+    L+=["","## C. DUPLICATE MARKERS (replace-all damage): "+str(len(dupes))]
+    L+=["- "+d["file"]+" "+d["marker"]+" lines "+str(d["lines"]) for d in dupes] or ["- none"]
+    L+=["","## D. UNBOUND NAMES IN PATCHED SCOPES: "+str(len(unbound))]
+    L+=["- "+u["file"]+":"+str(u["line"])+" "+u["kind"]+" "+u["detail"] for u in unbound] or ["- none"]
+    L+=["","## E. Markers in HEAD but missing now: "+str(len(lost))]
+    L+=["- "+h["file"]+" "+h["marker"] for h in lost] or ["- none"]
+    L+=["","## VERDICT: "+("CLEAN" if gate else "DAMAGE - restore before any further change")]
+    (Path(a.audit)/"FORENSIC.md").write_text("\n".join(L),encoding="utf-8")
+    print("[FORENSIC] markers="+str(len(markers))+" duplicates="+str(len(dupes))+" unbound="+str(len(unbound))+" lost_vs_HEAD="+str(len(lost)))
+    print("[FORENSIC] VERDICT "+("CLEAN" if gate else "DAMAGE"))
+    for d in dupes: print("   DUPLICATE "+d["file"]+" "+d["marker"]+" lines="+str(d["lines"]))
+    for u in unbound[:20]: print("   UNBOUND "+u["file"]+":"+str(u["line"])+" "+u["detail"])
+
+PHASES["forensic"]=forensic
+if "forensic" not in ORDER: ORDER.append("forensic")
+
+
+# ---------------- XRAY: read-only whole-system trace ----------------
+XKEYS = ("pixel_id","detected_pixel_id","detected_pixel_ids","primary_pixel_id","pixel_census",
+ "pixel_validations","pixel_validation","pixel_evidence_grade","meta_tr_events","per_pixel",
+ "fbq_events_observed","fbq_events_with_event_id","fbq_raw_calls","fbq_unique_call_count",
+ "items_added_verified","basket_state","funnel_steps","funnel_status","blocked_status",
+ "blocked_requests","requests","network_log","tealium_pixels","first_party_meta_hits",
+ "frame_harvest","worker_harvest","gtm_id","gtag_ids","consent_at_gate","payment_stage",
+ "fulfilment_result","boundary_evidence","observed_events","has_add_to_cart",
+ "has_initiate_checkout","has_purchase_event","has_shared_event_id","platform_evidence",
+ "confidence","estimated_recovery","discovered_emails","contact_phones","social_handles")
+XWRITE = ("setdefault","pop","update","append","__setitem__")
+
+def _xmarkers(text):
+    out=[]; i=0
+    while True:
+        j=text.find("ale_",i)
+        if j<0: break
+        k=j+4
+        while k<len(text) and (text[k].isalnum() or text[k]=="_"): k+=1
+        nm=text[j:k]
+        if len(nm)>4: out.append((nm,text.count("\n",0,j)+1))
+        i=k
+    return out
+
+def _xfiles(a):
+    rows=[]
+    CR=bytes([13]); LF=bytes([10])
+    for p in pyfiles(a.src):
+        f=str(p).replace("\\","/")
+        try: b=p.read_bytes()
+        except Exception: continue
+        crlf=b.count(CR+LF); lf=b.count(LF)
+        eol = "CRLF" if crlf and crlf==lf else ("LF" if not crlf else "MIXED")
+        rows.append({"file":f,"bytes":len(b),"lines":lf,"eol":eol,"crlf":crlf,
+                     "bom":b[:3]==bytes([239,187,191]),"final_nl":b.endswith(LF)})
+    return rows
+
+def _xsym(a):
+    F={}; BYNAME={}; TREE={}; PAR={}
+    for p in pyfiles(a.src):
+        f=str(p).replace("\\","/")
+        try: tree=ast.parse(rd(p))
+        except Exception: continue
+        TREE[f]=tree
+        for n in ast.walk(tree):
+            for c in ast.iter_child_nodes(n): PAR[c]=n
+        for n in ast.walk(tree):
+            if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)):
+                cls=[]; cur=PAR.get(n)
+                while cur is not None:
+                    if isinstance(cur,ast.ClassDef): cls.append(cur.name)
+                    cur=PAR.get(cur)
+                qual=".".join(list(reversed(cls))+[n.name])
+                decs=[ast.unparse(d) for d in n.decorator_list]
+                ent=any((".task" in d or "shared_task" in d or ".get(" in d or ".post(" in d
+                         or ".route(" in d or ".command(" in d) for d in decs) or n.name=="main"
+                key=(f,qual,n.lineno)
+                F[key]={"file":f,"qual":qual,"name":n.name,"cls":".".join(reversed(cls)),
+                        "line":n.lineno,"end":getattr(n,"end_lineno",n.lineno),
+                        "body":(n.body[0].lineno if n.body else n.lineno),
+                        "args":[x.arg for x in n.args.args],"decorators":decs,"entry":ent,"node":n}
+                BYNAME.setdefault(n.name,[]).append(key)
+    return F,BYNAME,TREE,PAR
+
+def _xbound(key,F,PAR):
+    n=F[key]["node"]; b=set(F[key]["args"])
+    a=n.args
+    for x in list(a.args)+list(getattr(a,"kwonlyargs",[]))+list(getattr(a,"posonlyargs",[])): b.add(x.arg)
+    if a.vararg: b.add(a.vararg.arg)
+    if a.kwarg: b.add(a.kwarg.arg)
+    for q in ast.walk(n):
+        if isinstance(q,ast.Name) and isinstance(q.ctx,(ast.Store,ast.Del)): b.add(q.id)
+        elif isinstance(q,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)): b.add(q.name)
+        elif isinstance(q,(ast.Import,ast.ImportFrom)):
+            for al in q.names: b.add((al.asname or al.name).split(".")[0])
+        elif isinstance(q,ast.ExceptHandler) and q.name: b.add(q.name)
+        elif isinstance(q,ast.Global) or isinstance(q,ast.Nonlocal):
+            for nm in q.names: b.add(nm)
+    cur=PAR.get(n)
+    while cur is not None:
+        if isinstance(cur,(ast.FunctionDef,ast.AsyncFunctionDef)):
+            for x in list(cur.args.args)+list(getattr(cur.args,"kwonlyargs",[])): b.add(x.arg)
+            for q in ast.walk(cur):
+                if isinstance(q,ast.Name) and isinstance(q.ctx,ast.Store): b.add(q.id)
+                elif isinstance(q,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)): b.add(q.name)
+        cur=PAR.get(cur)
+    return b
+
+def xray(a):
+    files=_xfiles(a)
+    F,BYNAME,TREE,PAR=_xsym(a)
+    edges=[]; keys=[]; imports=[]; markers=[]; free=[]
+    for f,tree in TREE.items():
+        for n in ast.walk(tree):
+            if isinstance(n,ast.Import):
+                for al in n.names: imports.append({"file":f,"line":n.lineno,"module":al.name,"kind":"import"})
+            elif isinstance(n,ast.ImportFrom):
+                imports.append({"file":f,"line":n.lineno,"module":("."*n.level)+(n.module or ""),"kind":"from"})
+    for key,m in F.items():
+        f=m["file"]; node=m["node"]
+        for n in ast.walk(node):
+            if isinstance(n,ast.Call):
+                nm=None
+                if isinstance(n.func,ast.Name): nm=n.func.id
+                elif isinstance(n.func,ast.Attribute): nm=n.func.attr
+                if nm:
+                    for tgt in BYNAME.get(nm,[]):
+                        if tgt!=key:
+                            edges.append({"from_file":f,"from":m["qual"],"from_line":m["line"],
+                                          "to_file":tgt[0],"to":tgt[1],"to_line":tgt[2],"call_line":n.lineno})
+                k=None
+                if isinstance(n.func,ast.Attribute) and n.args and isinstance(n.args[0],ast.Constant) and isinstance(n.args[0].value,str):
+                    k=n.args[0].value
+                    role="WRITE" if n.func.attr in XWRITE else "READ"
+                if k and k in XKEYS:
+                    keys.append({"key":k,"role":role,"file":f,"line":n.lineno,"scope":m["qual"]})
+            if isinstance(n,ast.Subscript) and isinstance(n.slice,ast.Constant) and isinstance(n.slice.value,str):
+                k=n.slice.value
+                if k in XKEYS:
+                    keys.append({"key":k,"role":"WRITE" if isinstance(n.ctx,ast.Store) else "READ",
+                                 "file":f,"line":n.lineno,"scope":m["qual"]})
+        b=_xbound(key,F,PAR)
+        for n in ast.walk(node):
+            if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Load) and n.id not in b and n.id in XKEYS:
+                free.append({"file":f,"line":n.lineno,"scope":m["qual"],"name":n.id})
+    for r in files:
+        for nm,ln in _xmarkers(rd(r["file"])):
+            best=None
+            for key,m in F.items():
+                if m["file"]==r["file"] and m["line"]<=ln<=m["end"]:
+                    if best is None or m["line"]>best["line"]: best=m
+            markers.append({"file":r["file"],"line":ln,"marker":nm,"scope":best["qual"] if best else "<module>"})
+    bym={}
+    for m in markers: bym.setdefault((m["file"],m["marker"]),set()).add(m["scope"])
+    cross=[{"file":k[0],"marker":k[1],"scopes":sorted(v)} for k,v in bym.items() if len(v)>1]
+    same=[{"file":k[0],"marker":k[1],"scopes":sorted(v)} for k,v in bym.items() if len(v)==1 and sum(1 for x in markers if x["file"]==k[0] and x["marker"]==k[1])>1]
+    damage = bool(cross) or bool(free)
+    jw(a.audit,"xray.json",{"files":files,"funcs":[{k:v for k,v in m.items() if k!="node"} for m in F.values()],
+        "edges":edges,"keys":keys,"imports":imports,"markers":markers,
+        "cross_scope_markers":cross,"same_scope_markers":same,"free_key_names":free,
+        "verdict":"DAMAGE" if damage else "CLEAN"})
+    def _wr(name,rows,cols):
+        with open(Path(a.audit)/name,"w",newline="",encoding="utf-8") as fh:
+            w=csv.DictWriter(fh,fieldnames=cols); w.writeheader()
+            for r in rows: w.writerow({c:r.get(c,"") for c in cols})
+    _wr("XRAY_FILES.csv",files,["file","bytes","lines","eol","crlf","bom","final_nl"])
+    _wr("XRAY_FUNCS.csv",[{k:v for k,v in m.items() if k!="node"} for m in F.values()],
+        ["file","qual","cls","line","end","body","entry","args","decorators"])
+    _wr("XRAY_EDGES.csv",edges,["from_file","from","from_line","to_file","to","to_line","call_line"])
+    _wr("XRAY_KEYS.csv",keys,["key","role","file","line","scope"])
+    _wr("XRAY_MARKERS.csv",markers,["file","line","marker","scope"])
+    _wr("XRAY_IMPORTS.csv",imports,["file","line","module","kind"])
+    eolmix=[r for r in files if r["eol"]!="LF"]
+    L=["# XRAY - whole-system trace (read-only)","",
+       "files="+str(len(files))+" functions="+str(len(F))+" call_edges="+str(len(edges))+
+       " key_sites="+str(len(keys))+" imports="+str(len(imports))+" markers="+str(len(markers)),"",
+       "## A. Line-ending risk (read_text/write_text rewrites these ENTIRELY)",
+       "| file | lines | eol | crlf |","|---|---|---|---|"]
+    for r in eolmix: L.append("| "+r["file"]+" | "+str(r["lines"])+" | "+r["eol"]+" | "+str(r["crlf"])+" |")
+    if not eolmix: L.append("| (all LF) | | | |")
+    L+=["","## B. Marker scopes","- cross-scope (DAMAGE): "+str(len(cross)),"- same-scope multi-line (LEGITIMATE): "+str(len(same))]
+    for c in cross: L.append("  CROSS "+c["file"]+" "+c["marker"]+" scopes="+str(c["scopes"]))
+    for s in same: L.append("  OK    "+s["file"]+" "+s["marker"]+" scope="+str(s["scopes"]))
+    L+=["","## C. Free key-names in scope (NameError risk): "+str(len(free))]
+    L+=["- "+x["file"]+":"+str(x["line"])+" "+x["scope"]+" -> "+x["name"] for x in free] or ["- none"]
+    L+=["","## D. Shared-key contracts (producer -> consumer)","| key | writes | reads |","|---|---|---|"]
+    ks={}
+    for k in keys: ks.setdefault(k["key"],{"W":0,"R":0})["W" if k["role"]=="WRITE" else "R"]+=1
+    for k in sorted(ks): L.append("| "+k+" | "+str(ks[k]["W"])+" | "+str(ks[k]["R"])+" |")
+    L+=["","## VERDICT: "+("DAMAGE" if damage else "CLEAN")]
+    (Path(a.audit)/"XRAY.md").write_text("\n".join(L),encoding="utf-8")
+    print("[XRAY] files="+str(len(files))+" funcs="+str(len(F))+" edges="+str(len(edges))+
+          " keys="+str(len(keys))+" imports="+str(len(imports))+" markers="+str(len(markers)))
+    print("[XRAY] eol_nonLF="+str(len(eolmix))+" cross_scope="+str(len(cross))+" same_scope="+str(len(same))+" free="+str(len(free)))
+    print("[XRAY] VERDICT "+("DAMAGE" if damage else "CLEAN"))
+    for r in eolmix: print("   EOL "+r["file"]+" "+r["eol"]+" lines="+str(r["lines"]))
+    for c in cross: print("   CROSS "+c["file"]+" "+c["marker"]+" "+str(c["scopes"]))
+
+PHASES["xray"]=xray
+if "xray" not in ORDER: ORDER.append("xray")
 
 if __name__ == "__main__": main()
