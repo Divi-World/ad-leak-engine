@@ -6,6 +6,7 @@ class Settings(BaseSettings):
     output_dir: str = "output"
     class Config:
         env_file = ".env"
+        extra = "ignore"  # ale_env_extra_ignore
 
 
 _settings_instance: "Settings | None" = None

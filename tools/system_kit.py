@@ -554,7 +554,7 @@ def main():
         _trace_main(); return
     ap = argparse.ArgumentParser(description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for n in ORDER + ["trace", "all"]:
+    for n in dict.fromkeys(ORDER + ["trace", "all"]):  # ale_parser_dedupe
         s = sub.add_parser(n)
         s.add_argument("--src", default="src"); s.add_argument("--output", default="output")
         s.add_argument("--audit", default="AUDIT")
@@ -1473,13 +1473,17 @@ def fix(a):
                 if spec.get("done") and spec["done"] in t: already+=1; continue
                 if spec["new"] in t and spec["old"] not in t: already+=1; continue
                 if spec["old"] not in t: skipped+=1; continue
-                t=t.replace(spec["old"],spec["new"]); hits+=1
+                if t.count(spec["old"]) != 1:  # ale_arity_guard
+                    skipped+=1; continue
+                t=t.replace(spec["old"],spec["new"],1); hits+=1
             elif spec["kind"]=="regex":
                 if not re.search(spec["old"],t):
                     already+=1 if spec["new"] in t else 0
                     skipped+=0 if spec["new"] in t else 1
                     continue
-                t=re.sub(spec["old"],spec["new"],t); hits+=1
+                if len(re.findall(spec["old"],t)) != 1:  # ale_arity_guard_rx
+                    skipped+=1; continue
+                t=re.sub(spec["old"],spec["new"],t,count=1); hits+=1
             elif spec["kind"]=="anchor_indent":
                 if spec["done"] in t: already+=1; continue
                 lines=t.splitlines(keepends=True); idx=None
@@ -1519,7 +1523,12 @@ def fix(a):
     for r in rows:
         print(f"  {r['id']:9} changed={r['files_changed']} already={r['already']} anchor_absent={r['anchor_absent']}  {r['desc']}")
     if apply and changed:
-        for f,t in changed.items(): Path(f).write_text(t,encoding="utf-8")
+        for f,t in changed.items():  # ale_eol_preserve
+            _b=Path(f).read_bytes(); _cr=bytes([13]); _lf=bytes([10])
+            _n=t.replace(chr(13)+chr(10),chr(10))
+            if _b.count(_cr+_lf) and _b.count(_cr+_lf)==_b.count(_lf):
+                _n=_n.replace(chr(10),chr(13)+chr(10))
+            Path(f).write_bytes(_n.encode("utf-8"))
         print(f"[FIX] WROTE {len(changed)} files. rollback: git checkout -- src/")
     elif changed:
         import difflib
@@ -2975,5 +2984,1178 @@ def xray(a):
 
 PHASES["xray"]=xray
 if "xray" not in ORDER: ORDER.append("xray")
+
+
+# ---------------- ATLAS: single authoritative whole-system index (read-only) ----------------
+import csv
+AT_SKIP = {".git",".venv","venv","node_modules","__pycache__",".pytest_cache",".mypy_cache",
+           ".ruff_cache",".next","dist","build","htmlcov",".idea",".vscode","AUDIT","output"}
+AT_KIND = {".py":"python",".j2":"template",".jinja":"template",".jinja2":"template",
+ ".html":"html",".tsx":"frontend",".ts":"frontend",".js":"frontend",".jsx":"frontend",".css":"css",
+ ".json":"config",".yaml":"config",".yml":"config",".toml":"config",".ini":"config",".cfg":"config",
+ ".md":"docs",".txt":"docs",".rst":"docs",".sh":"script",".bat":"script",".ps1":"script",
+ ".sql":"data",".csv":"data",".env":"config",".example":"config",".gitignore":"config"}
+AT_DYN = ("importlib.import_module","__import__","getattr","setattr","eval","exec")
+AT_ENTRY = re.compile(r"shared_task|\.task\b|\.(get|post|put|delete|patch|route|websocket)\(|"
+                      r"(click|typer|app|cli)\.(command|group)\(|periodic_task|add_parser")
+AT_DUNDER = {"__init__","__new__","__del__","__enter__","__exit__","__call__","__aenter__","__aexit__"}
+AT_DICTOPS = ("get","setdefault","pop","update","__setitem__","__getitem__")
+
+def _at_sha(b):
+    import hashlib
+    return hashlib.sha256(b).hexdigest()
+
+def _at_files(root="."):
+    rows=[]; skipped=0
+    CR=bytes([13]); LF=bytes([10])
+    for p in sorted(Path(root).rglob("*")):
+        if not p.is_file(): continue
+        if any(s in p.parts for s in AT_SKIP): skipped+=1; continue
+        try: b=p.read_bytes()
+        except Exception: continue
+        crlf=b.count(CR+LF); lf=b.count(LF)
+        rows.append({"file":str(p).replace("\\","/"),"kind":AT_KIND.get(p.suffix.lower(),"other"),
+            "bytes":len(b),"lines":lf,
+            "eol":("CRLF" if crlf and crlf==lf else ("LF" if not crlf else "MIXED")),"sha256":_at_sha(b)})
+    return rows,skipped
+
+def _at_root(rows):
+    import hashlib
+    h=hashlib.sha256()
+    for r in sorted(rows,key=lambda x:x["file"]): h.update((r["file"]+"|"+r["sha256"]+"\n").encode())
+    return h.hexdigest()
+
+def _at_py(files):
+    import io, tokenize
+    SYM={}; BYNAME={}; LINES=[]; TOKN=0; PAR={}; TREE={}
+    for r in files:
+        if r["kind"]!="python": continue
+        f=r["file"]; txt=rd(f)
+        if not txt: continue
+        try: tree=ast.parse(txt)
+        except SyntaxError as e:
+            LINES.append({"file":f,"line":e.lineno or 0,"cls":"SYNTAX_ERROR","owner":e.msg}); continue
+        TREE[f]=tree
+        for n in ast.walk(tree):
+            for c in ast.iter_child_nodes(n): PAR[c]=n
+        cls_of={}
+        for n in ast.walk(tree):
+            if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
+                chain=[]; cur=PAR.get(n)
+                while cur is not None:
+                    if isinstance(cur,ast.ClassDef): chain.append(cur.name)
+                    cur=PAR.get(cur)
+                cls_of[n]=".".join(reversed(chain))
+        for n in ast.walk(tree):
+            if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
+                isfn=isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))
+                qual=(cls_of[n]+"." if cls_of[n] else "")+n.name
+                decs=[ast.unparse(d) for d in n.decorator_list]
+                ent=isfn and (bool(any(AT_ENTRY.search(d) for d in decs)) or n.name in AT_DUNDER or n.name=="main")
+                key=(f,qual,n.lineno)
+                SYM[key]={"file":f,"symbol":qual,"cls":cls_of[n],"line":n.lineno,
+                    "end":getattr(n,"end_lineno",n.lineno),
+                    "body":(n.body[0].lineno if (isfn and n.body) else n.lineno),
+                    "args":[x.arg for x in n.args.args] if isfn else [],
+                    "decorators":decs,"entrypoint":ent,
+                    "async":isinstance(n,ast.AsyncFunctionDef),"node":n}
+                BYNAME.setdefault(n.name,[]).append(key)
+        comment=set(); string=set()
+        try:
+            for tk in tokenize.generate_tokens(io.StringIO(txt).readline):
+                TOKN+=1
+                if tk.type==tokenize.COMMENT: comment.add(tk.start[0])
+                elif tk.type==tokenize.STRING:
+                    for ln in range(tk.start[0],tk.end[0]+1): string.add(ln)
+        except Exception: pass
+        spans=sorted([(m["line"],m["end"],m["symbol"]) for m in SYM.values() if m["file"]==f])
+        for i,raw in enumerate(txt.splitlines(),1):
+            s=raw.strip()
+            cls=("blank" if not s else "comment" if s.startswith("#") else
+                 "docstring" if (i in string and s[:1] in ("'",'"')) else "code")
+            owner="<module>"; best=None
+            for st,en,nm in spans:
+                if st<=i<=en and (best is None or st>best[0]): best=(st,nm)
+            if best: owner=best[1]
+            LINES.append({"file":f,"line":i,"cls":cls,"owner":owner})
+    return SYM,BYNAME,LINES,TOKN,PAR,TREE
+
+def atlas(a):
+    files,skipped=_at_files(".")
+    root=_at_root(files)
+    SYM,BYNAME,LINES,TOKN,PAR,TREE=_at_py(files)
+    EDGES=[]; KEYS=[]; DYN=[]; IMP=[]; TPL=[]; UNRES=[]
+    stems={f.replace("/",".").rsplit(".",1)[0]:f for f in TREE}
+    for f,tree in TREE.items():
+        for n in ast.walk(tree):
+            if isinstance(n,ast.Import):
+                for al in n.names: IMP.append({"file":f,"line":n.lineno,"module":al.name,"resolved":stems.get(al.name,"")})
+            elif isinstance(n,ast.ImportFrom):
+                IMP.append({"file":f,"line":n.lineno,"module":("."*n.level)+(n.module or ""),"resolved":""})
+    for key,m in SYM.items():
+        f=m["file"]; node=m["node"]
+        for n in ast.walk(node):
+            if isinstance(n,ast.Call):
+                fn=ast.unparse(n.func)
+                nm=n.func.id if isinstance(n.func,ast.Name) else (n.func.attr if isinstance(n.func,ast.Attribute) else None)
+                if fn in AT_DYN or (nm and nm in ("import_module","__import__","getattr","eval","exec")):
+                    DYN.append({"file":f,"line":n.lineno,"scope":m["symbol"],"call":fn,
+                                "arg":(ast.unparse(n.args[0]) if n.args else "")[:120]})
+                cands=[t for t in BYNAME.get(nm or "",[]) if t!=key]
+                if len(cands)==1:
+                    t=cands[0]
+                    EDGES.append({"from_file":f,"from":m["symbol"],"from_line":m["line"],
+                                  "to_file":t[0],"to":t[1],"to_line":t[2],"call_line":n.lineno,"resolve":"unique"})
+                elif len(cands)>1:
+                    for t in cands:
+                        EDGES.append({"from_file":f,"from":m["symbol"],"from_line":m["line"],
+                                      "to_file":t[0],"to":t[1],"to_line":t[2],"call_line":n.lineno,"resolve":"ambiguous"})
+                elif nm and isinstance(n.func,ast.Attribute):
+                    UNRES.append({"file":f,"line":n.lineno,"scope":m["symbol"],"call":fn[:90]})
+                if isinstance(n.func,ast.Attribute) and n.func.attr in AT_DICTOPS and n.args and isinstance(n.args[0],ast.Constant) and isinstance(n.args[0].value,str):
+                    role="WRITE" if n.func.attr in ("setdefault","pop","update","__setitem__") else "READ"
+                    KEYS.append({"key":n.args[0].value,"role":role,"file":f,"line":n.lineno,"scope":m["symbol"]})
+            if isinstance(n,ast.Subscript) and isinstance(n.slice,ast.Constant) and isinstance(n.slice.value,str):
+                KEYS.append({"key":n.slice.value,"role":"WRITE" if isinstance(n.ctx,ast.Store) else "READ",
+                             "file":f,"line":n.lineno,"scope":m["symbol"]})
+    for f,tree in TREE.items():
+        spans=sorted([(m["line"],m["end"],m["symbol"]) for m in SYM.values() if m["file"]==f])
+        for n in ast.walk(tree):
+            if isinstance(n,ast.Constant) and isinstance(n.value,str):
+                v=n.value
+                if v.endswith((".j2",".jinja",".jinja2")) and not v.startswith(".") and len(v)>5:
+                    ln=getattr(n,"lineno",0); own="<module>"; best=None
+                    for st,en,nm in spans:
+                        if st<=ln<=en and (best is None or st>best[0]): best=(st,nm)
+                    if best: own=best[1]
+                    TPL.append({"file":f,"line":ln,"scope":own,"template":v})
+    REF=set()
+    for f,tree in TREE.items():
+        for n in ast.walk(tree):
+            if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Load):
+                for tgt in BYNAME.get(n.id,[]): REF.add(tgt)
+            if isinstance(n,ast.ImportFrom):
+                for al in n.names:
+                    for tgt in BYNAME.get(al.name,[]):
+                        REF.add(tgt); IMP.append({"file":f,"line":n.lineno,"module":(n.module or ""),"resolved":tgt[0]})
+    adj={}
+    for e in EDGES: adj.setdefault((e["from_file"],e["from"],e["from_line"]),set()).add((e["to_file"],e["to"],e["to_line"]))
+    seeds={k for k,m in SYM.items() if m["entrypoint"]} | set(REF)
+    seen=set(seeds); st=list(seeds)
+    while st:
+        k=st.pop()
+        for t in adj.get(k,()):
+            if t not in seen: seen.add(t); st.append(t)
+    KW={}; KR={}
+    for k in KEYS: (KW if k["role"]=="WRITE" else KR).setdefault(k["key"],set()).add((k["file"],k["scope"]))
+    callers={}
+    for e in EDGES: callers.setdefault((e["to_file"],e["to"],e["to_line"]),set()).add((e["from_file"],e["from"]))
+    REM=[]
+    for key,m in SYM.items():
+        if not isinstance(m["node"],(ast.FunctionDef,ast.AsyncFunctionDef)): continue
+        wk={k["key"] for k in KEYS if k["role"]=="WRITE" and k["file"]==m["file"] and k["scope"]==m["symbol"]}
+        rk={k["key"] for k in KEYS if k["role"]=="READ" and k["file"]==m["file"] and k["scope"]==m["symbol"]}
+        er=set(); ew=set()
+        for kk in wk:
+            for fr,sc in KR.get(kk,()):
+                if (fr,sc)!=(m["file"],m["symbol"]): er.add(fr+":"+sc)
+        for kk in rk:
+            for fr,sc in KW.get(kk,()):
+                if (fr,sc)!=(m["file"],m["symbol"]): ew.add(fr+":"+sc)
+        hd=any(d["file"]==m["file"] and d["scope"]==m["symbol"] for d in DYN)
+        nc=len(callers.get(key,())); rch=key in seen; refd=key in REF
+        if m["entrypoint"]: v="LOAD_BEARING_ENTRY"
+        elif rch or nc or refd: v="LOAD_BEARING"
+        elif hd: v="NEEDS_HUMAN_DYNAMIC"
+        elif er or ew: v="NEEDS_HUMAN_KEY_CONTRACT"
+        else: v="REMOVAL_CANDIDATE"
+        REM.append({"file":m["file"],"symbol":m["symbol"],"line":m["line"],"callers":nc,"reachable":rch,
+                    "keys_written":",".join(sorted(wk)),"external_readers":len(er),"external_writers":len(ew),
+                    "dynamic":hd,"verdict":v})
+    DR=[]; live={(m["file"],m["line"]) for m in SYM.values()}
+    for name,rk2 in (("inventory.json",None),("dead.json","ledger"),("reach.json","rows")):
+        d=jl(a.audit,name)
+        if not d: DR.append({"artifact":name,"status":"ABSENT"}); continue
+        rows=(d.get(rk2,[]) if rk2 else [{"file":m.get("path"),"line":fn.get("line")} for m in d.get("modules",[]) for fn in m.get("funcs",[])])
+        ok=miss=0
+        for r in rows:
+            f=str(r.get("file","")).replace("\\","/"); l=r.get("line")
+            if not f or not isinstance(l,int): continue
+            if (f,l) in live: ok+=1
+            else: miss+=1
+        fp=d.get("source_fingerprint","")
+        DR.append({"artifact":name,"aligned":ok,"stale":miss,
+                   "fingerprint":("MATCH" if fp==root else ("MISMATCH" if fp else "UNBOUND")),
+                   "status":("STALE" if miss else "ALIGNED")})
+    nl=len(LINES); bycls={}
+    for l in LINES: bycls[l["cls"]]=bycls.get(l["cls"],0)+1
+    pyn=sum(1 for r in files if r["kind"]=="python")
+    pyt=sum(len(rd(r["file"]).splitlines()) for r in files if r["kind"]=="python")
+    complete=(nl==pyt) and not any(l["cls"]=="SYNTAX_ERROR" for l in LINES)
+    jw(a.audit,"ATLAS_MANIFEST.json",{"source_fingerprint":root,"files":len(files),"skipped_ignored":skipped,
+        "python_files":pyn,"python_lines":pyt,"lines_classified":nl,"tokens":TOKN,"symbols":len(SYM),
+        "edges":len(EDGES),"keys":len(KEYS),"complete":complete})
+    jw(a.audit,"ATLAS.json",{"source_fingerprint":root,"files":files,
+        "symbols":[{k:v for k,v in m.items() if k!="node"} for m in SYM.values()],
+        "edges":EDGES,"keys":KEYS,"dynamic":DYN,"imports":IMP,"templates":TPL,"unresolved_calls":UNRES,
+        "removability":REM,"artifact_drift":DR,"line_classes":bycls,
+        "completeness":{"lines_classified":nl,"python_lines":pyt,"tokens":TOKN,"complete":complete}})
+    def _wr(n,rows,cols):
+        with open(Path(a.audit)/n,"w",newline="",encoding="utf-8") as fh:
+            w=csv.DictWriter(fh,fieldnames=cols); w.writeheader()
+            for r in rows: w.writerow({c:r.get(c,"") for c in cols})
+    _wr("ATLAS_FILES.csv",files,["file","kind","bytes","lines","eol","sha256"])
+    _wr("ATLAS_SYMBOLS.csv",[{k:v for k,v in m.items() if k!="node"} for m in SYM.values()],
+        ["file","symbol","cls","line","end","body","args","decorators","entrypoint","async"])
+    _wr("ATLAS_LINES.csv",LINES,["file","line","cls","owner"])
+    _wr("ATLAS_EDGES.csv",EDGES,["from_file","from","from_line","to_file","to","to_line","call_line","resolve"])
+    _wr("ATLAS_KEYS.csv",KEYS,["key","role","file","line","scope"])
+    _wr("ATLAS_DYNAMIC.csv",DYN,["file","line","scope","call","arg"])
+    _wr("ATLAS_TEMPLATES.csv",TPL,["file","line","scope","template"])
+    _wr("ATLAS_REMOVE.csv",REM,["file","symbol","line","callers","reachable","keys_written","external_readers","external_writers","dynamic","verdict"])
+    tref={x["template"] for x in TPL}
+    unref=[r["file"] for r in files if r["kind"]=="template" and not any(r["file"].endswith(t) or t in r["file"] for t in tref)]
+    vc={}
+    for r in REM: vc[r["verdict"]]=vc.get(r["verdict"],0)+1
+    kc={}
+    for r in files: kc[r["kind"]]=kc.get(r["kind"],0)+1
+    L=["# ATLAS - single authoritative whole-system index","","source_fingerprint: `"+root[:16]+"`","",
+       "## Completeness","- files indexed: "+str(len(files))+" (ignored dirs skipped: "+str(skipped)+")",
+       "- python files: "+str(pyn)+" | python lines: "+str(pyt)+" | lines classified: "+str(nl),
+       "- tokens scanned: "+str(TOKN)+" | symbols: "+str(len(SYM))+" | call edges: "+str(len(EDGES)),
+       "- key sites: "+str(len(KEYS))+" | dynamic dispatch: "+str(len(DYN))+" | unresolved attr calls: "+str(len(UNRES)),
+       "- line classes: "+str(bycls),"- **COMPLETE: "+str(complete)+"**","",
+       "## Artifact drift (does each artifact describe THIS source?)",
+       "| artifact | aligned | stale | fingerprint | status |","|---|---|---|---|---|"]
+    for d in DR: L.append("| "+d["artifact"]+" | "+str(d.get("aligned","-"))+" | "+str(d.get("stale","-"))+" | "+d.get("fingerprint","-")+" | "+d["status"]+" |")
+    L+=["","## Shared-key contracts (ALL keys, no whitelist)","| key | writers | readers |","|---|---|---|"]
+    for k in sorted(set(KW)|set(KR),key=lambda x:-(len(KW.get(x,()))+len(KR.get(x,())))):
+        L.append("| "+k+" | "+str(len(KW.get(k,())))+" | "+str(len(KR.get(k,())))+" |")
+    L+=["","## Dynamic dispatch (name-only analysis is blind here)"]
+    L+=["- "+d["file"]+":"+str(d["line"])+" "+d["scope"]+" "+d["call"]+"("+d["arg"]+")" for d in DYN] or ["- none"]
+    L+=["","## Removability verdicts","| verdict | count |","|---|---|"]
+    for k,v in sorted(vc.items()): L.append("| "+k+" | "+str(v)+" |")
+    L+=["","## Removal candidates (human confirm first)"]
+    L+=["- "+r["file"]+":"+str(r["line"])+" "+r["symbol"] for r in REM if r["verdict"]=="REMOVAL_CANDIDATE"] or ["- none"]
+    L+=["","## Templates never referenced from code"]+["- "+u for u in unref]
+    L+=["","## Line-ending risk (write_text on Windows rewrites LF files entirely)"]
+    L+=["- "+r["file"]+" "+r["eol"]+" lines="+str(r["lines"]) for r in files if r["eol"]!="LF" and r["kind"]=="python"]
+    L+=["","## Asset kinds"]+["- "+k+": "+str(v) for k,v in sorted(kc.items())]
+    (Path(a.audit)/"ATLAS.md").write_text("\n".join(L),encoding="utf-8")
+    print("[ATLAS] fingerprint="+root[:16]+" files="+str(len(files))+" symbols="+str(len(SYM))+
+          " edges="+str(len(EDGES))+" keys="+str(len(KEYS))+" dynamic="+str(len(DYN))+" tokens="+str(TOKN))
+    print("[ATLAS] lines_classified="+str(nl)+"/"+str(pyt)+" COMPLETE="+str(complete))
+    for d in DR: print("   DRIFT "+d["artifact"]+" "+d["status"]+" aligned="+str(d.get("aligned","-"))+" stale="+str(d.get("stale","-"))+" fp="+d.get("fingerprint","-"))
+    print("[ATLAS] removability="+str(vc))
+
+PHASES["atlas"]=atlas
+if "atlas" not in ORDER: ORDER.append("atlas")
+
+
+# ---------------- GAP + BRIEF: completeness accounting and per-target X<->Y dossier ----------------
+import csv as _csv
+
+def gap(a):
+    A=jl(a.audit,"ATLAS.json")
+    if not A: print("[GAP] run atlas first"); return
+    cnt={}
+    lp=Path(a.audit)/"ATLAS_LINES.csv"
+    if lp.exists():
+        with open(lp,newline="",encoding="utf-8") as fh:
+            for r in _csv.DictReader(fh):
+                f=r.get("file",""); cnt[f]=cnt.get(f,0)+1
+    rows=[]; src_def=0; oth_def=0
+    for r in A.get("files",[]):
+        if r.get("kind")!="python": continue
+        f=r["file"]
+        try: txt=Path(f).read_text(encoding="utf-8",errors="replace")
+        except Exception as e:
+            rows.append({"file":f,"expected":r.get("lines",0),"accounted":0,
+                         "deficit":r.get("lines",0),"reason":"READ_FAIL "+str(e)[:60],
+                         "scope":"src" if f.startswith("src/") else "other"}); continue
+        exp=len(txt.splitlines()); got=cnt.get(f,0)
+        if exp==got: continue
+        reason="EMPTY_OR_UNREADABLE"
+        if txt:
+            try: ast.parse(txt); reason="NOT_INDEXED"
+            except SyntaxError as e: reason="SYNTAX_ERROR at line "+str(e.lineno)+": "+e.msg[:60]
+        sc="src" if f.startswith("src/") else "other"
+        if sc=="src": src_def+=exp-got
+        else: oth_def+=exp-got
+        rows.append({"file":f,"expected":exp,"accounted":got,"deficit":exp-got,"reason":reason,"scope":sc})
+    jw(a.audit,"gap.json",{"unaccounted":rows,"src_deficit":src_def,"other_deficit":oth_def,
+                          "src_complete":src_def==0})
+    with open(Path(a.audit)/"GAP.csv","w",newline="",encoding="utf-8") as fh:
+        w=_csv.DictWriter(fh,fieldnames=["file","scope","expected","accounted","deficit","reason"])
+        w.writeheader()
+        for r in rows: w.writerow(r)
+    L=["# GAP - exactly which lines are not indexed","",
+       "- src deficit: "+str(src_def)+"  | other deficit: "+str(oth_def),
+       "- **SRC COMPLETE: "+str(src_def==0)+"**","",
+       "| file | scope | expected | accounted | deficit | reason |","|---|---|---|---|---|---|"]
+    for r in sorted(rows,key=lambda x:-x["deficit"]):
+        L.append("| "+r["file"]+" | "+r["scope"]+" | "+str(r["expected"])+" | "+str(r["accounted"])+" | "+str(r["deficit"])+" | "+r["reason"]+" |")
+    if not rows: L.append("| (none) | | | | | |")
+    (Path(a.audit)/"GAP.md").write_text("\n".join(L),encoding="utf-8")
+    print("[GAP] unaccounted_files="+str(len(rows))+" src_deficit="+str(src_def)+" other_deficit="+str(oth_def)+" SRC_COMPLETE="+str(src_def==0))
+    for r in sorted(rows,key=lambda x:-x["deficit"])[:12]:
+        print("   "+r["scope"]+" "+r["file"]+" deficit="+str(r["deficit"])+" "+r["reason"])
+
+def _br_resolve(A,tgt):
+    syms=A.get("symbols",[]); out=[]
+    if ":" in tgt:
+        head,_,tail=tgt.rpartition(":")
+        if tail.isdigit():
+            ln=int(tail)
+            for s in syms:
+                if s["file"].endswith(head) and s["line"]<=ln<=s["end"]: out.append(s)
+            if out: out=[max(out,key=lambda s:s["line"])]
+        else:
+            out=[s for s in syms if s["file"].endswith(head) and (s["symbol"]==tail or s["symbol"].split(".")[-1]==tail)]
+    else:
+        out=[s for s in syms if s["symbol"]==tgt or s["symbol"].split(".")[-1]==tgt]
+    return out
+
+def _br_bound(f,line):
+    try: tree=ast.parse(Path(f).read_text(encoding="utf-8",errors="replace"))
+    except Exception: return set(),set()
+    par={}
+    for n in ast.walk(tree):
+        for c in ast.iter_child_nodes(n): par[c]=n
+    node=None
+    for n in ast.walk(tree):
+        if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.lineno==line: node=n; break
+    mod=set()
+    for n in tree.body:
+        if isinstance(n,(ast.Import,ast.ImportFrom)):
+            for al in n.names: mod.add((al.asname or al.name).split(".")[0])
+        elif isinstance(n,ast.Assign):
+            for t in n.targets:
+                for s in ast.walk(t):
+                    if isinstance(s,ast.Name): mod.add(s.id)
+        elif isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)): mod.add(n.name)
+    if node is None: return set(),mod
+    loc={x.arg for x in node.args.args}
+    for q in ast.walk(node):
+        if isinstance(q,ast.Name) and isinstance(q.ctx,(ast.Store,ast.Del)): loc.add(q.id)
+        elif isinstance(q,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)): loc.add(q.name)
+        elif isinstance(q,(ast.Import,ast.ImportFrom)):
+            for al in q.names: loc.add((al.asname or al.name).split(".")[0])
+        elif isinstance(q,ast.ExceptHandler) and q.name: loc.add(q.name)
+    cur=par.get(node); enc=set()
+    while cur is not None:
+        if isinstance(cur,(ast.FunctionDef,ast.AsyncFunctionDef)):
+            for x in cur.args.args: enc.add(x.arg)
+            for q in ast.walk(cur):
+                if isinstance(q,ast.Name) and isinstance(q.ctx,ast.Store): enc.add(q.id)
+        cur=par.get(cur)
+    return loc|enc,mod
+
+def brief(a):
+    import os
+    tgt=os.environ.get("ALE_TARGET","")
+    A=jl(a.audit,"ATLAS_LIVE.json") or jl(a.audit,"ATLAS.json")
+    if not A: print("[BRIEF] run atlas first"); return
+    _LG=jl(a.audit,"LEDGER.json")  # ale_brief_ledger_keys
+    if _LG.get("sites"):
+        _bf={}
+        for _s in A.get("symbols",[]): _bf.setdefault(_s["file"],[]).append(_s)
+        for _v in _bf.values(): _v.sort(key=lambda z:z["line"])
+        def _qual(_st):  # ale_brief_scope_qualify
+            _b=None
+            for _s in _bf.get(_st["file"],[]):
+                if _s["line"]<=_st["line"]<=_s.get("end",_s["line"]):
+                    if _b is None or _s["line"]>_b["line"]: _b=_s
+            return _b["symbol"] if _b else _st["scope"]
+        A=dict(A); A["keys"]=[dict(_s, scope=_qual(_s)) for _s in _LG["sites"]]
+    if not tgt: print("[BRIEF] set ALE_TARGET=file:line  or  file:symbol  or  symbol"); return
+    hits=_br_resolve(A,tgt)
+    if not hits: print("[BRIEF] no symbol matches "+tgt); return
+    X=hits[0]
+    if len(hits)>1:
+        print("[BRIEF] AMBIGUOUS target, "+str(len(hits))+" matches - use file:line")
+        for s in hits[:10]: print("   "+s["file"]+":"+str(s["line"])+" "+s["symbol"])
+        return
+    xf,xs,xl=X["file"],X["symbol"],X["line"]
+    KEYS=A.get("keys",[]); EDGES=A.get("edges",[]); REM=A.get("removability",[])
+    DYN=A.get("dynamic",[]); TPL=A.get("templates",[])
+    kw=sorted({k["key"] for k in KEYS if k["role"]=="WRITE" and k["file"]==xf and k["scope"]==xs})
+    kr=sorted({k["key"] for k in KEYS if k["role"]=="READ"  and k["file"]==xf and k["scope"]==xs})
+    er=[k for k in KEYS if k["role"]=="READ"  and k["key"] in kw and (k["file"],k["scope"])!=(xf,xs)]
+    ew=[k for k in KEYS if k["role"]=="WRITE" and k["key"] in kr and (k["file"],k["scope"])!=(xf,xs)]
+    callers=[e for e in EDGES if (e["to_file"],e["to"],e["to_line"])==(xf,xs,xl)]
+    callees=[e for e in EDGES if (e["from_file"],e["from"],e["from_line"])==(xf,xs,xl)]
+    adj={}; radj={}
+    for e in EDGES:
+        adj.setdefault((e["from_file"],e["from"],e["from_line"]),set()).add((e["to_file"],e["to"],e["to_line"]))
+        radj.setdefault((e["to_file"],e["to"],e["to_line"]),set()).add((e["from_file"],e["from"],e["from_line"]))
+    def clo(start,g):
+        seen=set(); st=[start]
+        while st:
+            k=st.pop()
+            for t in g.get(k,()):
+                if t not in seen: seen.add(t); st.append(t)
+        return seen
+    me=(xf,xs,xl)
+    up=clo(me,radj); down=clo(me,adj)
+    rmap={(r["file"],r["symbol"]):r for r in REM}
+    dnt=[]
+    for r in REM:
+        if (r["file"],r["symbol"])==(xf,xs): continue
+        rf,rs2=r["file"],r["symbol"]
+        reads_mine=sorted({k["key"] for k in KEYS if k["role"]=="READ" and k["file"]==rf and k["scope"]==rs2 and k["key"] in kw})
+        writes_mine=sorted({k["key"] for k in KEYS if k["role"]=="WRITE" and k["file"]==rf and k["scope"]==rs2 and k["key"] in kr})
+        isrel=(rf,rs2,r["line"]) in up or (rf,rs2,r["line"]) in down
+        if r["verdict"].startswith("LOAD_BEARING") and (reads_mine or writes_mine or isrel):
+            why=[]
+            if isrel: why.append("call-path")
+            if reads_mine: why.append("consumes-X-output")
+            if writes_mine: why.append("supplies-X-input")
+            dnt.append({"file":rf,"symbol":rs2,"line":r["line"],"verdict":r["verdict"],
+                        "shared_keys":",".join(sorted(set(reads_mine+writes_mine))),
+                        "relation":"+".join(why)})
+    loc,mod=_br_bound(xf,xl)
+    dynx=[d for d in DYN if d["file"]==xf and d["scope"]==xs]
+    tplx=[t for t in TPL if t["file"]==xf and t["scope"]==xs]
+    myrem=rmap.get((xf,xs),{})
+    payload={"target":X,"keys_written":kw,"keys_read":kr,
+        "external_readers":er,"external_writers":ew,
+        "callers":callers,"callees":callees,
+        "upstream_count":len(up),"downstream_count":len(down),
+        "do_not_touch":dnt,"scope_bindings":sorted(loc),"module_bindings":sorted(mod),
+        "dynamic":dynx,"templates":tplx,"verdict":myrem.get("verdict","UNKNOWN")}
+    jw(a.audit,"BRIEF.json",payload)
+    L=["# BRIEF - "+xf+":"+str(xl)+"  "+xs,"",
+       "## 1. What X is",
+       "- verdict: **"+myrem.get("verdict","UNKNOWN")+"**",
+       "- class: "+(X["cls"] or "-")+" | args: "+", ".join(X["args"]),
+       "- span: "+str(X["line"])+"-"+str(X["end"])+" | body starts "+str(X["body"]),
+       "- decorators: "+(", ".join(X["decorators"]) or "none")+" | entrypoint: "+str(X["entrypoint"]),
+       "- upstream callers (transitive): "+str(len(up))+" | downstream callees: "+str(len(down)),
+       "",
+       "## 2. What X produces (Y depends on these) - DO NOT CHANGE SHAPE",
+       "| key | external readers |","|---|---|"]
+    for k in kw:
+        rs=[e for e in er if e["key"]==k]
+        L.append("| "+k+" | "+str(len(rs))+" |")
+        for e in rs[:12]: L.append("    READ "+e["file"]+":"+str(e["line"])+" "+e["scope"])
+    if not kw: L.append("| (none) | |")
+    L+=["","## 3. What X consumes (its writers must keep supplying) - DO NOT BREAK",
+        "| key | external writers |","|---|---|"]
+    for k in kr:
+        ws=[e for e in ew if e["key"]==k]
+        L.append("| "+k+" | "+str(len(ws))+" |")
+        for e in ws[:12]: L.append("    WRITE "+e["file"]+":"+str(e["line"])+" "+e["scope"])
+    if not kr: L.append("| (none) | |")
+    L+=["","## 4. Direct callers (every one must still work)"]
+    L+=["- "+e["from_file"]+":"+str(e["call_line"])+" "+e["from"]+" ["+e["resolve"]+"]" for e in callers] or ["- none"]
+    L+=["","## 5. Direct callees (X depends on these)"]
+    L+=["- "+e["to_file"]+":"+str(e["to_line"])+" "+e["to"]+" ["+e["resolve"]+"]" for e in callees] or ["- none"]
+    L+=["","## 6. MUST NOT TOUCH (load-bearing, shares keys or call path with X)","",
+        "| file:line | symbol | verdict | why | shared keys |","|---|---|---|---|---|"]
+    for d in dnt: L.append("| "+d["file"]+":"+str(d["line"])+" | "+d["symbol"]+" | "+d["verdict"]+" | "+d["relation"]+" | "+(d["shared_keys"] or "-")+" |")
+    if not dnt: L.append("| (none) | | | | |")
+    L+=["","## 7. Names available inside X (any inserted code may only use these)",
+        "- local/enclosing: "+", ".join(sorted(loc)),
+        "- module scope: "+", ".join(sorted(mod)),
+        "",
+        "## 8. Hazards inside X",
+        "- dynamic dispatch: "+str(len(dynx))+" | template refs: "+str(len(tplx))]
+    L+=["    "+d["call"]+"("+d["arg"]+") at line "+str(d["line"]) for d in dynx]
+    L+=["    template "+t["template"]+" at line "+str(t["line"]) for t in tplx]
+    L+=["","## 9. Change classes that cannot disconnect Y",
+        "- ADDITIVE: new statements inside X using only section-7 names",
+        "- PRE-GATE: an early return/continue before existing logic (existing path preserved)",
+        "- LIST EXTENSION: append to an existing selector/marker list",
+        "- FORBIDDEN: renaming/removing any key in section 2, changing any signature in section 4,",
+        "  deleting any callee in section 5, or touching anything in section 6"]
+    (Path(a.audit)/"BRIEF.md").write_text("\n".join(L),encoding="utf-8")
+    print("[BRIEF] "+xf+":"+str(xl)+" "+xs+" verdict="+myrem.get("verdict","UNKNOWN"))
+    print("[BRIEF] keys_written="+str(len(kw))+" keys_read="+str(len(kr))+
+          " ext_readers="+str(len(er))+" ext_writers="+str(len(ew))+
+          " callers="+str(len(callers))+" callees="+str(len(callees))+
+          " up="+str(len(up))+" down="+str(len(down))+" do_not_touch="+str(len(dnt)))
+    for k in kw:
+        rs=[e for e in er if e["key"]==k]
+        if rs: print("   PRODUCES "+k+" -> "+str(len(rs))+" external readers")
+    for d in dnt[:10]: print("   DO-NOT-TOUCH "+d["file"]+":"+str(d["line"])+" "+d["symbol"]+" ("+d["relation"]+")")
+
+PHASES["gap"]=gap; PHASES["brief"]=brief
+for _n in ("gap","brief"):
+    if _n not in ORDER: ORDER.append(_n)
+
+
+# ---------------- SCOPE: live-code graph, re-resolved ----------------
+SC_ARCHIVE = ("data/","backup/","scripts/","AUDIT/","output/",".venv/","node_modules/")
+SC_ARCHIVE_RX = re.compile(r"\.pre_[a-z0-9_]+|\.17\d{8}|\.bak|\.orig|\.rej|restored_previews|quarantine", re.I)
+SC_STDLIB_MOD = {"re","json","os","sys","time","math","random","hashlib","logging","datetime","pathlib",
+ "collections","itertools","functools","typing","subprocess","urllib","csv","ast","io","tokenize","copy",
+ "string","textwrap","traceback","uuid","base64","gzip","shutil","tempfile","importlib","inspect","unicodedata"}
+
+def _sc_live(f):
+    return not (f.startswith(SC_ARCHIVE) or SC_ARCHIVE_RX.search(f))
+
+def scope(a):
+    A=jl(a.audit,"ATLAS.json")
+    if not A: print("[SCOPE] run atlas first"); return
+    files=A.get("files",[])
+    livef={r["file"] for r in files if _sc_live(r["file"])}
+    archf=sorted({r["file"] for r in files if r["file"] not in livef})
+    syms=[s for s in A.get("symbols",[]) if s["file"] in livef]
+    BYNAME={}
+    for s in syms: BYNAME.setdefault(s["symbol"].split(".")[-1],[]).append(s)
+    stem={f:f.replace("/",".").rsplit(".",1)[0].split(".")[-1] for f in livef}
+    mods={}; names={}; aliases={}; TREES={}
+    for f in sorted(livef):
+        try: tree=ast.parse(Path(f).read_text(encoding="utf-8",errors="replace"))
+        except Exception:
+            mods[f]=set(); names[f]=set(); aliases[f]=set(); continue
+        TREES[f]=tree
+        M=set(); N=set(); AL=set()
+        for n in ast.walk(tree):
+            if isinstance(n,ast.Import):
+                for al in n.names:
+                    t=al.name.split(".")[-1]; M.add(t); AL.add(al.asname or t)
+            elif isinstance(n,ast.ImportFrom):
+                if n.module:
+                    M.add(n.module.split(".")[-1]); AL.add(n.module.split(".")[0])
+                for al in n.names: N.add(al.name); M.add(al.name)
+        mods[f]=M; names[f]=N; aliases[f]=AL|SC_STDLIB_MOD
+    kept=[]; unverified=[]; d_std=0; d_noimp=0
+    for s in syms:
+        f=s["file"]; tree=TREES.get(f)
+        if tree is None: continue
+        node=None
+        for n in ast.walk(tree):
+            if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.lineno==s["line"]: node=n; break
+        if node is None: continue
+        al=aliases.get(f,set())
+        for x in ast.walk(node):
+            if not isinstance(x,ast.Call): continue
+            nm=x.func.id if isinstance(x.func,ast.Name) else (x.func.attr if isinstance(x.func,ast.Attribute) else None)
+            if not nm: continue
+            if isinstance(x.func,ast.Attribute):
+                v=x.func.value
+                if isinstance(v,ast.Name) and v.id in al: d_std+=1; continue
+                if isinstance(v,ast.Attribute) and isinstance(v.value,ast.Name) and v.value.id in al: d_std+=1; continue
+            cands=[t for t in BYNAME.get(nm,[]) if (t["file"],t["symbol"],t["line"])!=(f,s["symbol"],s["line"])]
+            if not cands: continue
+            same=[t for t in cands if t["file"]==f]
+            pick=same if same else cands
+            if not same:
+                ok=[]
+                for t in pick:
+                    tcls=(t.get("cls","") or "").split(".")[0]
+                    if stem.get(t["file"],"") in mods.get(f,set()) or (tcls and tcls in names.get(f,set())) \
+                       or t["symbol"].split(".")[-1] in names.get(f,set()):
+                        ok.append(t)
+                if not ok: d_noimp+=len(pick); continue
+                pick=ok
+            res="unique" if len(pick)==1 else "ambiguous"
+            for t in pick:
+                e={"from_file":f,"from":s["symbol"],"from_line":s["line"],
+                   "to_file":t["file"],"to":t["symbol"],"to_line":t["line"],
+                   "call_line":x.lineno,"resolve":res}
+                (kept if res=="unique" else unverified).append(e)
+    callers={}
+    for e in kept: callers.setdefault((e["to_file"],e["to"],e["to_line"]),set()).add((e["from_file"],e["from"]))
+    REM=[]
+    for r in A.get("removability",[]):
+        if r["file"] not in livef: continue
+        nc=len(callers.get((r["file"],r["symbol"],r["line"]),()))
+        r2=dict(r); r2["callers"]=nc
+        if r["verdict"]=="LOAD_BEARING_ENTRY": pass
+        elif nc: r2["verdict"]="LOAD_BEARING"
+        elif r["verdict"]=="LOAD_BEARING": r2["verdict"]="NEEDS_HUMAN_NO_LIVE_CALLER"
+        REM.append(r2)
+    out=dict(A); out.update({"files":[r for r in files if r["file"] in livef],"symbols":syms,
+        "edges":kept,"removability":REM,
+        "keys":[k for k in A.get("keys",[]) if k["file"] in livef],
+        "dynamic":[d for d in A.get("dynamic",[]) if d["file"] in livef],
+        "templates":[t for t in A.get("templates",[]) if t["file"] in livef],
+        "edges_unverified":unverified,
+        "scope_stats":{"live_files":len(livef),"archived_files":len(archf),
+            "edges_in":len(A.get("edges",[])),"edges_kept":len(kept),
+            "dropped_stdlib_receiver":d_std,"dropped_no_import":d_noimp,
+            "unverified_ambiguous":len(unverified)}})
+    jw(a.audit,"ATLAS_LIVE.json",out)
+    L=["# SCOPE - live-code graph, re-resolved","",
+       "- live files: "+str(len(livef))+" | archived/excluded: "+str(len(archf)),
+       "- edges: "+str(len(A.get("edges",[])))+" (whole repo, name-only) -> "+str(len(kept))+" (live, resolved)",
+       "- suppressed stdlib receivers (re.search etc): "+str(d_std),
+       "- suppressed cross-file without import: "+str(d_noimp),
+       "- unverified ambiguous (listed, NOT trusted): "+str(len(unverified)),"",
+       "## Excluded from the live graph (archived snapshots / one-offs)"]
+    L+=["- "+f for f in archf[:80]]
+    if len(archf)>80: L+=["- ... "+str(len(archf)-80)+" more"]
+    (Path(a.audit)/"SCOPE.md").write_text("\n".join(L),encoding="utf-8")
+    print("[SCOPE] live_files="+str(len(livef))+" archived="+str(len(archf))+
+          " edges "+str(len(A.get("edges",[])))+"->"+str(len(kept)))
+    print("[SCOPE] suppressed: stdlib_recv="+str(d_std)+" no_import="+str(d_noimp)+
+          " unverified_ambiguous="+str(len(unverified)))
+
+PHASES["scope"]=scope
+if "scope" not in ORDER: ORDER.append("scope")
+
+
+# ---------------- SWARM: ladder, rungs, swallow points, historical comparison ----------------
+SW_FAM = ("invisible","camoufox","ghost","tor","waf","human_browser","playwright",
+          "fallback","circuit","retry","swarm","escalat")
+SW_ORCH = ("_probe_swarm","probe_funnel","_run_funnel_session",
+           "_union_engine_evidence","_evidence_score")
+SW_TAG = re.compile(r"\[(SWARM|INVISIBLE|CAMOUFOX|GHOST|TOR_DAEMON|WAF[-_]BYPASS|FUNNEL|BASKET|VARIANT|HYBRID|SOURCE|FBQ_WAIT|FINAL_TR_SETTLE|CONSENT|TEALIUM[A-Z_]*)")
+SW_MSG = re.compile(r"escalation failed|skipped|failed|falling back", re.I)
+
+def _sw_tree(fp):
+    try: txt=Path(fp).read_text(encoding="utf-8",errors="replace")
+    except Exception: return "",None
+    try: return txt,ast.parse(txt)
+    except Exception: return txt,None
+
+def _sw_fnames(tree):
+    out=set()
+    if tree is None: return out
+    for n in ast.walk(tree):
+        if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)): out.add(n.name)
+    return out
+
+def swarm(a):
+    A=jl(a.audit,"ATLAS_LIVE.json") or jl(a.audit,"ATLAS.json")
+    if not A: print("[SWARM] run atlas then scope first"); return
+    syms=A.get("symbols",[]); edges=A.get("edges",[])
+    if not syms: print("[SWARM] no symbols in index - stop"); return
+    orch=[s for s in syms if any(o in s["symbol"] for o in SW_ORCH)]
+    rungs=[s for s in syms if any(f in s["symbol"].lower() for f in SW_FAM)]
+    lad=[]
+    for s in orch:
+        k=(s["file"],s["symbol"],s["line"])
+        outs=[e for e in edges if (e["from_file"],e["from"],e["from_line"])==k]
+        for e in sorted(outs,key=lambda x:x["call_line"]):
+            lad.append({"orch":s["symbol"],"orch_file":s["file"],"orch_line":s["line"],
+                        "call_line":e["call_line"],"target":e["to"],"target_file":e["to_file"],
+                        "target_line":e["to_line"],"resolve":e["resolve"]})
+    sw=[]
+    for f in sorted({s["file"] for s in syms}):
+        txt,tree=_sw_tree(f)
+        if tree is None: continue
+        par={}
+        for n in ast.walk(tree):
+            for c in ast.iter_child_nodes(n): par[c]=n
+        for h in [n for n in ast.walk(tree) if isinstance(n,ast.ExceptHandler)]:
+            seg=ast.get_source_segment(txt,h) or ""
+            if not SW_MSG.search(seg): continue
+            own="<module>"; cur=par.get(h)
+            while cur is not None:
+                if isinstance(cur,(ast.FunctionDef,ast.AsyncFunctionDef)): own=cur.name; break
+                cur=par.get(cur)
+            msg=""
+            for lit in re.findall(r'"([^"]{6,140})"',seg)+re.findall(r"'([^']{6,140})'",seg):
+                if SW_MSG.search(lit): msg=lit; break
+            sw.append({"file":f,"line":h.lineno,"scope":own,"message":msg[:120]})
+    RX_REC=re.compile(r"Task [\w.]+\[([0-9a-f-]+)\] received")
+    RX_OK=re.compile(r"Task [\w.]+\[([0-9a-f-]+)\] succeeded in ([\d.]+)s")
+    RX_JOB=re.compile(r"job_id['\"]?\s*[:=]\s*['\"]([^'\"]+)")
+    cand=list(Path(".").glob("*.log"))+list(Path("logs").glob("*.log"))+list(Path("AUDIT").glob("*.log"))+list(Path(".").glob("*.txt"))
+    runs=[]; cur=None; seen_tags={}
+    for lp in sorted({str(x) for x in cand}):
+        pth=Path(lp)
+        if not pth.is_file(): continue
+        cur=None
+        for line in rd(pth).splitlines():
+            m=RX_REC.search(line)
+            if m: cur={"task":m.group(1),"tags":[],"fails":0,"log":lp}; continue
+            m=RX_OK.search(line)
+            if m and cur:
+                jm=RX_JOB.search(line)
+                cur["job"]=jm.group(1) if jm else ""
+                try:
+                    cur["seconds"]=float(m.group(2))
+                except (ValueError, IndexError):
+                    cur=None; continue
+                runs.append(cur); cur=None; continue
+            for tg in SW_TAG.findall(line):
+                seen_tags[tg]=seen_tags.get(tg,0)+1
+                if cur is not None: cur["tags"].append(tg)
+            if cur is not None and "escalation failed" in line.lower(): cur["fails"]+=1
+    live_names=set()
+    for s in syms: live_names.add(s["symbol"].split(".")[-1])
+    archives=[]
+    for pth in Path(".").rglob("*.py"):
+        nm=pth.name.lower()
+        if not (nm.startswith("l2_probe") or nm.startswith("api_boots") or "probe" in nm): continue
+        fp=str(pth).replace("\\","/")
+        if fp.startswith("src/"): continue
+        if not (fp.startswith("data/") or fp.startswith("backup/") or fp.startswith("scripts/")): continue
+        _,tree=_sw_tree(fp)
+        if tree is None: continue
+        old={n for n in _sw_fnames(tree) if any(f in n.lower() for f in SW_FAM) or n in SW_ORCH}
+        if not old: continue
+        lost=sorted(old-live_names)
+        archives.append({"file":fp,"swarm_funcs":len(old),"missing_now":lost})
+    alllost=sorted({n for x in archives for n in x["missing_now"]})
+    fam_live=sorted({f for f in SW_FAM if any(f in s["symbol"].lower() for s in rungs)})
+    fam_seen=sorted({f for f in SW_FAM if any(f in k.lower() for k in seen_tags)})
+    never=[f for f in fam_live if f not in fam_seen]
+    jw(a.audit,"swarm.json",{"orchestration":orch,"rungs":rungs,"ladder":lad,"swallow_points":sw,
+        "runs":runs,"tags_seen":seen_tags,"archives":archives,"rungs_missing_vs_archive":alllost,
+        "families_live":fam_live,"families_observed":fam_seen,"never_observed":never,
+        "gate":{"orchestration_found":len(orch)>0,"ladder_edges":len(lad),
+                "runs_segmented":len(runs),"archives_compared":len(archives)}})
+    def _wr(n,rows,cols):
+        if not rows: return
+        with open(Path(a.audit)/n,"w",newline="",encoding="utf-8") as fh:
+            w=csv.DictWriter(fh,fieldnames=cols); w.writeheader()
+            for r in rows: w.writerow({c:r.get(c,"") for c in cols})
+    _wr("SWARM_LADDER.csv",lad,["orch","orch_file","orch_line","call_line","target","target_file","target_line","resolve"])
+    _wr("SWARM_SWALLOW.csv",sw,["file","line","scope","message"])
+    _wr("SWARM_RUNS.csv",[{"task":r["task"],"job":r.get("job",""),"seconds":r.get("seconds",0),
+        "fails":r["fails"],"tags":" ".join(r["tags"][:40])} for r in runs],
+        ["task","job","seconds","fails","tags"])
+    L=["# SWARM - escalation ladder, rungs, swallow points","",
+       "- orchestration symbols: "+str(len(orch))+" | rung candidates: "+str(len(rungs)),
+       "- ladder edges: "+str(len(lad))+" | swallow points: "+str(len(sw)),
+       "- task segments: "+str(len(runs))+" | archives compared: "+str(len(archives)),
+       "- families in live code: "+", ".join(fam_live),
+       "- families observed at runtime: "+", ".join(fam_seen),
+       "- **never observed at runtime: "+(", ".join(never) or "none")+"**","",
+       "## A. Ladder (call order inside orchestration)","",
+       "| orch | call line | target | target file:line | resolve |","|---|---|---|---|---|"]
+    for e in lad: L.append("| "+e["orch"]+" | "+str(e["call_line"])+" | "+e["target"]+" | "+e["target_file"]+":"+str(e["target_line"])+" | "+e["resolve"]+" |")
+    if not lad: L.append("| (none resolved) | | | | |")
+    L+=["","## B. Swallow points (ladder aborts here)","",
+        "| file:line | scope | message |","|---|---|---|"]
+    for x in sw: L.append("| "+x["file"]+":"+str(x["line"])+" | "+x["scope"]+" | "+(x["message"] or "-")+" |")
+    if not sw: L.append("| (none) | | |")
+    L+=["","## C. Historical comparison - swarm names in archives but NOT in live code"]
+    L+=["- **"+n+"**" for n in alllost] or ["- none (no rung names lost vs archives)"]
+    L+=["","### Archives compared"]
+    L+=["- "+x["file"]+" ("+str(x["swarm_funcs"])+" swarm funcs, "+str(len(x["missing_now"]))+" missing now)" for x in archives] or ["- none found"]
+    L+=["","## D. Runtime ladder per task",""]
+    for r in runs:
+        L.append("- task "+r["task"][:8]+" job "+str(r.get("job",""))[:8]+" "+str(r.get("seconds",0))+"s escalation_failures="+str(r["fails"]))
+        L.append("    tags: "+" ".join(r["tags"][:40]))
+    if not runs: L.append("- no task segments found in logs")
+    (Path(a.audit)/"SWARM.md").write_text("\n".join(L),encoding="utf-8")
+    print("[SWARM] orch="+str(len(orch))+" rungs="+str(len(rungs))+" ladder="+str(len(lad))+
+          " swallow="+str(len(sw))+" runs="+str(len(runs))+" archives="+str(len(archives)))
+    print("[SWARM] families_live="+str(fam_live))
+    print("[SWARM] never_observed="+str(never))
+    print("[SWARM] rungs_missing_vs_archive="+str(len(alllost))+(" "+str(alllost) if alllost else ""))
+    for x in sw[:10]: print("   SWALLOW "+x["file"]+":"+str(x["line"])+" "+x["scope"])
+
+PHASES["swarm"]=swarm
+if "swarm" not in ORDER: ORDER.append("swarm")
+
+
+# ---------------- TRACE: complete data flow analysis for safe changes ----------------
+
+LG_OPS = {"get","setdefault","pop","update","__setitem__","__getitem__"}
+LG_W = {"setdefault","pop","update","__setitem__"}
+def _lg_owner(par, node):
+    cur=node
+    while cur is not None:
+        if isinstance(cur,(ast.FunctionDef,ast.AsyncFunctionDef)): return cur.name
+        cur=par.get(cur)
+    return "<module>"
+
+def _lg_sites(a):
+    sites=[]; files=[]
+    CR=bytes([13]); LF=bytes([10])
+    for p in pyfiles(a.src):
+        f=str(p).replace("\\","/")
+        try: b=p.read_bytes()
+        except Exception: continue
+        import hashlib
+        files.append({"file":f,"sha256":hashlib.sha256(b).hexdigest(),
+                      "lines":b.count(LF),"eol":"CRLF" if b.count(CR+LF)==b.count(LF) and b.count(CR+LF) else "LF"})
+        txt=b.decode("utf-8","replace")
+        try: tree=ast.parse(txt)
+        except SyntaxError: continue
+        par={}
+        for n in ast.walk(tree):
+            for c in ast.iter_child_nodes(n): par[c]=n
+        for n in ast.walk(tree):
+            if isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr in LG_OPS:
+                if n.args and isinstance(n.args[0],ast.Constant) and isinstance(n.args[0].value,str):
+                    sites.append({"key":n.args[0].value,"role":"WRITE" if n.func.attr in LG_W else "READ",
+                                  "form":"dictop","file":f,"line":n.lineno,"scope":_lg_owner(par,n)})
+            if isinstance(n,ast.Subscript) and isinstance(n.slice,ast.Constant) and isinstance(n.slice.value,str):
+                sites.append({"key":n.slice.value,"role":"WRITE" if isinstance(n.ctx,ast.Store) else "READ",
+                              "form":"subscript","file":f,"line":n.lineno,"scope":_lg_owner(par,n)})
+            if isinstance(n,ast.Dict):
+                for k in n.keys:
+                    if isinstance(k,ast.Constant) and isinstance(k.value,str):
+                        sites.append({"key":k.value,"role":"WRITE","form":"dict_literal",
+                                      "file":f,"line":k.lineno,"scope":_lg_owner(par,n)})
+    return sites, files
+
+def _lg_sig(s): return s["key"]+"|"+s["role"]+"|"+s["form"]+"|"+s["file"]+"|"+s["scope"]
+
+def ledger(a):
+    sites, files = _lg_sites(a)
+    byk={}
+    for s in sites: byk.setdefault(s["key"],{"W":[],"R":[]})["W" if s["role"]=="WRITE" else "R"].append(s)
+    prev=jl(a.audit,"LEDGER_SNAPSHOT.json")
+    psig={_lg_sig(s):s for s in (prev.get("sites") or [])}
+    csig={_lg_sig(s):s for s in sites}
+    added=[csig[k] for k in csig if k not in psig] if prev else []
+    removed=[psig[k] for k in psig if k not in csig] if prev else []
+    pfiles={f["file"]:f["sha256"] for f in (prev.get("files") or [])}
+    cfiles={f["file"]:f["sha256"] for f in files}
+    changed_files=[f for f in cfiles if f in pfiles and pfiles[f]!=cfiles[f]]
+    new_files=[f for f in cfiles if f not in pfiles]
+    gone_files=[f for f in pfiles if f not in cfiles]
+    impact=[]
+    for s in ([] if not prev else added+removed):
+        peers=[x for x in sites if x["key"]==s["key"] and (x["file"],x["scope"],x["line"])!=(s["file"],s["scope"],s["line"])]
+        impact.append({"site":s,"kind":"ADDED" if _lg_sig(s) in csig else "REMOVED",
+                       "peers":[{"role":x["role"],"form":x["form"],"file":x["file"],"line":x["line"],"scope":x["scope"]} for x in peers]})
+    broken=[]  # ale_contract_gate
+    for _r in removed:
+        if _r["role"]!="WRITE": continue
+        _orph=[x for x in sites if x["key"]==_r["key"] and x["role"]=="READ"]
+        if _orph: broken.append({"lost_write":_r,"orphaned_readers":_orph})
+    forms={}
+    for s in sites: forms[s["form"]]=forms.get(s["form"],0)+1
+    jw(a.audit,"LEDGER.json",{"sites":sites,"files":files,
+        "contracts":{k:{"writers":len(v["W"]),"readers":len(v["R"])} for k,v in byk.items()},
+        "delta":{"added":added,"removed":removed,"changed_files":changed_files,
+                 "new_files":new_files,"gone_files":gone_files,"impact":impact},
+        "first_run": not bool(prev)})
+    jw(a.audit,"LEDGER_SNAPSHOT.json",{"sites":sites,"files":files})
+    with open(Path(a.audit)/"LEDGER_KEYS.csv","w",newline="",encoding="utf-8") as fh:
+        w=csv.DictWriter(fh,fieldnames=["key","role","form","file","line","scope"]); w.writeheader()
+        for s in sites: w.writerow(s)
+    L=["# LEDGER - every key site, every contract, and what changed","",
+       "- key sites: "+str(len(sites))+"  by form: "+str(forms),
+       "- distinct keys: "+str(len(byk))+"  files: "+str(len(files)),
+       "- first run: "+str(not bool(prev)),"",
+       "## A. What changed since the last ledger run",
+       "- files changed: "+str(len(changed_files))+" | new: "+str(len(new_files))+" | gone: "+str(len(gone_files)),
+       "- key sites added: "+str(len(added))+" | removed: "+str(len(removed)),""]
+    L+=["  CHANGED "+f for f in changed_files] or ["  (no file content change)"]
+    L+=["","## B. Impact of each changed site (the other side of its contract)",""]
+    for it in impact:
+        s=it["site"]
+        L.append("- "+it["kind"]+" `"+s["key"]+"` "+s["role"]+"/"+s["form"]+" at "+s["file"]+":"+str(s["line"])+" in "+s["scope"])
+        for p in it["peers"][:12]:
+            L.append("    peer "+p["role"]+"/"+p["form"]+" "+p["file"]+":"+str(p["line"])+" in "+p["scope"])
+        if not it["peers"]: L.append("    peer (none - isolated key)")
+    if not impact: L.append("- none")
+    L+=["","## C. Contracts (writers -> readers), all forms","",
+        "| key | writers | readers |","|---|---|---|"]
+    for k in sorted(byk, key=lambda x:-(len(byk[x]["W"])+len(byk[x]["R"])))[:80]:
+        L.append("| "+k+" | "+str(len(byk[k]["W"]))+" | "+str(len(byk[k]["R"]))+" |")
+    (Path(a.audit)/"LEDGER.md").write_text("\n".join(L),encoding="utf-8")
+    print("[LEDGER] sites="+str(len(sites))+" keys="+str(len(byk))+" forms="+str(forms))
+    print("[LEDGER] delta: files_changed="+str(len(changed_files))+" sites_added="+str(len(added))+" sites_removed="+str(len(removed)))
+    print("[LEDGER] CONTRACT GATE "+("FAIL" if broken else "PASS")+" broken="+str(len(broken)))
+    for _b in broken:
+        _w=_b["lost_write"]; print("   BROKEN lost WRITE "+_w["key"]+" "+_w["file"]+":"+str(_w["line"])+" "+_w["scope"])
+        for _o in _b["orphaned_readers"][:6]: print("      ORPHANED READ "+_o["file"]+":"+str(_o["line"])+" "+_o["scope"])
+    for it in impact[:12]:
+        s=it["site"]; print("   "+it["kind"]+" "+s["key"]+" "+s["file"]+":"+str(s["line"])+" peers="+str(len(it["peers"])))
+
+PHASES["ledger"]=ledger
+if "ledger" not in ORDER: ORDER.append("ledger")
+
+
+# ---------------- CONTRACTS: key graph intersected with call graph ----------------
+def contracts(a):
+    LG=jl(a.audit,"LEDGER.json"); LV=jl(a.audit,"ATLAS_LIVE.json")
+    if not LG or not LV: print("[CONTRACTS] run ledger and scope first"); return
+    SY=LV.get("symbols",[]); sites=LG["sites"]
+    bf={}
+    for s in SY: bf.setdefault(s["file"],[]).append(s)
+    for v in bf.values(): v.sort(key=lambda z:z["line"])
+    def qual(st):
+        best=None
+        for s in bf.get(st["file"],[]):
+            if s["line"]<=st["line"]<=s.get("end",s["line"]):
+                if best is None or s["line"]>best["line"]: best=s
+        return best["symbol"] if best else st["scope"]
+    for st in sites: st["_q"]=qual(st)
+    adj={}; radj={}
+    for e in LV.get("edges",[]):
+        x=(e["from_file"],e["from"]); y=(e["to_file"],e["to"])
+        adj.setdefault(x,set()).add(y); radj.setdefault(y,set()).add(x)
+    def clo(s,g):
+        seen={s}; stack=[s]
+        while stack:
+            k=stack.pop()
+            for t in g.get(k,()):
+                if t not in seen: seen.add(t); stack.append(t)
+        return seen
+    def link(x,y):
+        if y in clo(x,adj) or x in clo(y,adj): return "call-path"
+        if (clo(x,radj) & clo(y,radj)) - {x,y}: return "common-ancestor"
+        return ""
+    byk={}
+    for st in sites:
+        d=byk.setdefault(st["key"],{"W":{},"R":{}})
+        d["W" if st["role"]=="WRITE" else "R"].setdefault((st["file"],st["_q"]),[]).append(st["line"])
+    out={}; tot=conn=0
+    for k,v in byk.items():
+        C=[]; B=[]
+        for w,wl in v["W"].items():
+            for r,rl in v["R"].items():
+                if w==r: continue
+                tot+=1; via=link(w,r)
+                rec={"w_file":w[0],"w_scope":w[1],"w_lines":wl,
+                     "r_file":r[0],"r_scope":r[1],"r_lines":rl,"via":via or "boundary"}
+                if via: C.append(rec); conn+=1
+                else: B.append(rec)
+        if C or B: out[k]={"connected":C,"boundary":B}
+    jw(a.audit,"KEY_CONTRACTS.json",out)
+    print("[CONTRACTS] keys="+str(len(out))+" scope_pairs="+str(tot)+" connected="+str(conn)+" boundary="+str(tot-conn))
+    for k in ("detected_pixel_id","pixel_id","funnel_steps","fbq_events_observed"):
+        if k in out: print("   "+k+": connected="+str(len(out[k]["connected"]))+" boundary="+str(len(out[k]["boundary"])))
+
+PHASES["contracts"]=contracts
+if "contracts" not in ORDER: ORDER.append("contracts")
+
+
+# ---------------- GUIDE: one command, dependency-ordered, one report ----------------
+GUIDE_SEQ = ["atlas","gap","scope","ledger","contracts","census","guard","truth","register"]
+def guide(a):
+    import hashlib, os
+    ran=[]; failed=[]
+    for n in GUIDE_SEQ:
+        f=PHASES.get(n)
+        if not f: failed.append((n,"not installed")); continue
+        try: f(a); ran.append(n)
+        except SystemExit: raise
+        except Exception as e: failed.append((n,str(e)[:90]))
+    h=hashlib.sha256()
+    for q in sorted(pyfiles(a.src)):
+        try: b=q.read_bytes()
+        except Exception: continue
+        h.update((str(q).replace("\\","/")+"|"+hashlib.sha256(b).hexdigest()+"\n").encode())
+    fp=h.hexdigest()
+    prev=jl(a.audit,"GUIDE_SNAPSHOT.json")
+    drift = bool(prev) and prev.get("fingerprint")!=fp
+    T=jl(a.audit,"truth.json"); C=jl(a.audit,"census.json"); G=jl(a.audit,"guard.json")
+    LV=jl(a.audit,"ATLAS_LIVE.json"); LG=jl(a.audit,"LEDGER.json"); KC=jl(a.audit,"KEY_CONTRACTS.json")
+    GP=jl(a.audit,"gap.json"); SW=jl(a.audit,"swarm.json")
+    tgt=os.environ.get("ALE_TARGET","")
+    ranked=[]
+    if tgt and KC and LV:
+        sy=LV.get("symbols",[])
+        f_,_,ln=tgt.rpartition(":")
+        cand=[s for s in sy if s["file"].endswith(f_) and (ln.isdigit() and s["line"]<=int(ln)<=s.get("end",s["line"]) or s["symbol"]==ln or s["symbol"].split(".")[-1]==ln)]
+        if cand:
+            X=max(cand,key=lambda s:s["line"])
+            mine={k["key"] for k in LG.get("sites",[]) if k["file"]==X["file"] and k["scope"]==X["symbol"].split(".")[-1]}
+            seen={}
+            for k,v in KC.items():
+                if k not in mine: continue
+                for pr in v.get("connected",[]):
+                    key=(pr["r_file"],pr["r_scope"])
+                    seen[key]=("contract:"+pr.get("via",""),k)
+                for pr in v.get("boundary",[]):
+                    key=(pr["r_file"],pr["r_scope"])
+                    seen.setdefault(key,("boundary",k))
+            ranked=sorted([(v[0],k[0],k[1],v[1]) for k,v in seen.items()],
+                          key=lambda r:(0 if r[0].startswith("contract") else 1,r[1],r[2]))
+    L=["# GUIDE — complete system knowledge, one command","",
+       "source_fingerprint: `"+fp[:16]+"`  drift_since_last_run: **"+str(drift)+"**","",
+       "## 1. Pipeline","- ran: "+", ".join(ran),
+       "- failed: "+("; ".join(n+"("+e+")" for n,e in failed) or "none"),"",
+       "## 2. What the system is",
+       "- files: "+str(len(LV.get("files",[])))+" live | symbols: "+str(len(LV.get("symbols",[]))),
+       "- live call edges: "+str(len(LV.get("edges",[])))+" | unverified: "+str(len(LV.get("edges_unverified",[]))),
+       "- key sites: "+str(len(LG.get("sites",[])))+" | keys: "+str(len(KC)),
+       "- functions: "+str(T.get("inventory_funcs"))+" | verdicts: "+str(T.get("counts")),
+       "- platforms: "+str(T.get("platforms"))+" | modes: "+str(T.get("modes")),
+       "- swarm ladder: "+str(len(SW.get("ladder",[])))+" | swallows: "+str(len(SW.get("swallow_points",[])))+" | rungs lost: "+str(len(SW.get("rungs_missing_vs_archive",[]))),"",
+       "## 3. Gates",
+       "- census coordinate: "+("PASS" if (C.get("gate") or {}).get("pass") else "FAIL"),
+       "- src fully indexed: "+str(GP.get("src_complete")),
+       "- secrets: "+str(G.get("push_gate")),
+       "- ledger contract gate: see LEDGER.md","",
+       "## 4. Where to add / where NOT to touch"]
+    if ranked:
+        L+=["target: "+tgt,"","| class | file | symbol | key |","|---|---|---|---|"]
+        for cl,f_,s_,k_ in ranked[:60]: L.append("| "+cl+" | "+f_+" | "+s_+" | "+k_+" |")
+        L+=["","- **contract:** rows are proven producers/consumers — do not change their shape",
+            "- **boundary:** rows cross a queue/JSON/template boundary — review, never auto-drop"]
+    else:
+        L+=["set ALE_TARGET=file:line to get the ranked do-not-touch list for a target"]
+    L+=["","## 5. What changed","- drift: "+str(drift)+" (fingerprint vs last guide run)",
+         "- key-site delta: run `ledger` and read LEDGER.md §A/§B"]
+    (Path(a.audit)/"GUIDE.md").write_text("\n".join(L),encoding="utf-8")
+    jw(a.audit,"GUIDE_SNAPSHOT.json",{"fingerprint":fp,"ran":ran,"failed":failed})
+    ok = not failed and (C.get("gate") or {}).get("pass") and GP.get("src_complete") and G.get("push_gate")=="PASS"
+    print("[GUIDE] ran="+str(len(ran))+" failed="+str(len(failed))+" drift="+str(drift)+" ranked_peers="+str(len(ranked)))
+    print("[GUIDE] VERDICT "+("READY" if ok else "NOT READY")+" -> AUDIT/GUIDE.md")
+    for n,e in failed: print("   FAILED "+n+": "+e)
+
+PHASES["guide"]=guide
+if "guide" not in ORDER: ORDER.append("guide")
+
+
+# ---------------- SELFCHECK: the kit audits itself before it is trusted ----------------
+def selfcheck(a):
+    import builtins, subprocess, sys as _s
+    src=Path(__file__).read_text(encoding="utf-8")
+    tree=ast.parse(src)
+    bound=set(dir(builtins))
+    def adds(n,S):
+        if isinstance(n,(ast.Import,ast.ImportFrom)):
+            for al in n.names: S.add((al.asname or al.name).split(".")[0])
+        elif isinstance(n,ast.Assign):
+            for tg in n.targets:
+                for q in ast.walk(tg):
+                    if isinstance(q,ast.Name): S.add(q.id)
+        elif isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)): S.add(n.name)
+        elif isinstance(n,ast.Name) and isinstance(n.ctx,(ast.Store,ast.Del)): S.add(n.id)
+    for n in tree.body:
+        adds(n,bound)
+        if isinstance(n,(ast.For,ast.If,ast.Try,ast.With,ast.While)):
+            for q in ast.walk(n): adds(q,bound)
+    # ale_lexscope: function -> enclosing -> module, lambda is a scope
+    _DU={"__file__","__name__","__doc__","__package__","__spec__","__loader__","__builtins__","__debug__"}
+    _par={}
+    for _n in ast.walk(tree):
+        for _c in ast.iter_child_nodes(_n): _par[_c]=_n
+    def _binds(sc):
+        S=set()
+        if isinstance(sc,ast.Module): body=sc.body
+        else:
+            body=[sc.body] if isinstance(sc,ast.Lambda) else sc.body
+            ar=sc.args
+            for x in list(getattr(ar,"posonlyargs",[]))+list(ar.args)+list(getattr(ar,"kwonlyargs",[])): S.add(x.arg)
+            if ar.vararg: S.add(ar.vararg.arg)
+            if ar.kwarg: S.add(ar.kwarg.arg)
+        for st in body:
+            for q in ast.walk(st):
+                if isinstance(q,ast.Name) and isinstance(q.ctx,(ast.Store,ast.Del)): S.add(q.id)
+                elif isinstance(q,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)): S.add(q.name)
+                elif isinstance(q,(ast.Import,ast.ImportFrom)):
+                    for al in q.names: S.add((al.asname or al.name).split(".")[0])
+                elif isinstance(q,ast.ExceptHandler) and q.name: S.add(q.name)
+                elif isinstance(q,(ast.Global,ast.Nonlocal)):
+                    for nm in q.names: S.add(nm)
+                elif isinstance(q,ast.comprehension):
+                    for s in ast.walk(q.target):
+                        if isinstance(s,ast.Name): S.add(s.id)
+                elif isinstance(q,(ast.With,ast.AsyncWith)):
+                    for it in q.items:
+                        if it.optional_vars:
+                            for s in ast.walk(it.optional_vars):
+                                if isinstance(s,ast.Name): S.add(s.id)
+        return S
+    _cache={}
+    def _chain(node):
+        out=set(dir(builtins))|_DU; cur=node
+        while cur is not None:
+            if isinstance(cur,(ast.Module,ast.FunctionDef,ast.AsyncFunctionDef,ast.Lambda)):
+                if id(cur) not in _cache: _cache[id(cur)]=_binds(cur)
+                out|=_cache[id(cur)]
+            cur=_par.get(cur)
+        return out
+    undef=[]
+    for _n in ast.walk(tree):
+        if isinstance(_n,ast.Name) and isinstance(_n.ctx,ast.Load) and _n.id not in _chain(_n):
+            sc=_par.get(_n); nm="<module>"
+            while sc is not None:
+                if isinstance(sc,(ast.FunctionDef,ast.AsyncFunctionDef)): nm=sc.name; break
+                sc=_par.get(sc)
+            undef.append((nm,_n.lineno,_n.id))
+    undef=sorted(set(undef))
+    dupO=[n for n in set(ORDER) if ORDER.count(n)>1]
+    missing=[n for n in ORDER if n not in PHASES]
+    special=set(re.findall(r'a\.cmd\s*==\s*[\'"]([a-z_]+)[\'"]',src))|set(re.findall(r'sys\.argv\[1\]\s*==\s*[\'"]([a-z_]+)[\'"]',src))
+    clash=sorted(set(PHASES)&special)
+    pos={n:i for i,n in enumerate(ORDER)}
+    dep=[(x,y) for x,y in [("atlas","scope"),("scope","contracts"),("ledger","contracts"),
+         ("contracts","brief"),("atlas","brief"),("ledger","guide")]
+         if x in pos and y in pos and pos[x]>pos[y]]
+    SKIP={"trace","all","guide","selfcheck"}
+    runtime=[]
+    for n in ORDER:
+        if n in SKIP: continue
+        r=subprocess.run([_s.executable,str(Path(__file__)),n,"--src",a.src,"--output",a.output,
+                          "--audit",a.audit],capture_output=True,text=True)
+        runtime.append((n,r.returncode,(r.stderr.strip().splitlines() or [""])[-1][:90]))
+    bad=[x for x in runtime if x[1]!=0]
+    ok = not undef and not dupO and not missing and not clash and not dep and not bad
+    L=["# SELFCHECK — kit integrity","",
+       "## 1. Undefined globals: "+str(len(undef))]
+    L+=["- "+f+" line "+str(ln)+" -> "+nm for f,ln,nm in undef] or ["- none"]
+    L+=["","## 2. Phase registry","- ORDER duplicates: "+str(dupO),
+        "- ORDER without PHASES: "+str(missing),"- main() special-case clashes: "+str(clash),"",
+        "## 3. Dependency order violations: "+str(dep),"",
+        "## 4. Per-phase runtime","| phase | rc | last stderr |","|---|---|---|"]
+    for n,rc,e in runtime: L.append("| "+n+" | "+str(rc)+" | "+(e if rc else "")+" |")
+    L+=["","## VERDICT: "+("KIT SOUND" if ok else "KIT BROKEN — do not implement against it")]
+    (Path(a.audit)/"SELFCHECK.md").write_text("\n".join(L),encoding="utf-8")
+    print("[SELFCHECK] undef="+str(len(undef))+" dupORDER="+str(len(dupO))+" clash="+str(len(clash))+
+          " dep_violations="+str(len(dep))+" phase_failures="+str(len(bad)))
+    print("[SELFCHECK] VERDICT "+("KIT SOUND" if ok else "KIT BROKEN"))
+    for f,ln,nm in undef[:15]: print("   UNDEF "+f+":"+str(ln)+" "+nm)
+    for n,rc,e in bad: print("   PHASE FAIL "+n+" rc="+str(rc)+" "+e)
+    for x,y in dep: print("   ORDER "+x+" must precede "+y)
+
+PHASES["selfcheck"]=selfcheck
+if "selfcheck" not in ORDER: ORDER.append("selfcheck")
+
+
+# ---------------- APPCHECK: Settings model vs environment (names only, never values) ----------------
+def appcheck(a):
+    import subprocess, sys as _s, os as _o
+    target=_o.environ.get("ALE_APP","src.ad_leak_engine.orchestrator.app:app")
+    mod=target.split(":")[0]
+    r=subprocess.run([_s.executable,"-c","import importlib,sys; importlib.import_module('"+mod+"')"],
+                     capture_output=True,text=True)
+    err=r.stderr or ""
+    fields=set(re.findall(r"^[ \t]*([a-z_][a-z0-9_]*)[ \t]*$",err,re.M))  # ale_field_col0
+    extra = "extra_forbidden" in err
+    cfg=Path(a.src)/"ad_leak_engine/orchestrator/config.py"
+    declared=[]
+    if cfg.exists():
+        try:
+            tr=ast.parse(cfg.read_text(encoding="utf-8"))
+            for n in ast.walk(tr):
+                if isinstance(n,ast.ClassDef) and n.name=="Settings":
+                    for s in n.body:
+                        if isinstance(s,ast.AnnAssign) and isinstance(s.target,ast.Name):
+                            declared.append(s.target.id)
+        except Exception: pass
+    envkeys=set()
+    for f in (Path(".env"),Path(".env.example")):
+        if f.exists():
+            for l in f.read_text(encoding="utf-8",errors="replace").splitlines():
+                l=l.strip()
+                if l and not l.startswith("#") and "=" in l: envkeys.add(l.split("=",1)[0].strip())
+    for k in _o.environ:
+        if k.isupper(): envkeys.add(k)
+    low={d.lower() for d in declared}
+    offending=sorted(fields)
+    undeclared_env=sorted(k for k in envkeys if k.lower() not in low and k.lower() in {x.lower() for x in offending})
+    L=["# APPCHECK — Settings contract vs environment","",
+       "- app import: "+("OK" if r.returncode==0 else "FAIL rc="+str(r.returncode)),
+       "- extra_forbidden: "+str(extra),
+       "- Settings declared fields: "+str(len(declared)),
+       "- offending field names: "+(", ".join(offending) or "none"),
+       "- env keys matching offenders: "+(", ".join(undeclared_env) or "none"),"",
+       "## Declared Settings fields",", ".join(sorted(declared)) or "(config.py not parsed)","",
+       "## Last exception line","```",(err.strip().splitlines() or [""])[-1],"```","",
+       "## VERDICT: "+("APP IMPORTS" if r.returncode==0 else "APP BROKEN — Settings/env contract mismatch")]
+    (Path(a.audit)/"APPCHECK.md").write_text("\n".join(L),encoding="utf-8")
+    print("[APPCHECK] import_rc="+str(r.returncode)+" extra_forbidden="+str(extra)+
+          " declared="+str(len(declared))+" offending="+str(offending))
+    print("[APPCHECK] VERDICT "+("APP IMPORTS" if r.returncode==0 else "APP BROKEN")+" -> AUDIT/APPCHECK.md")
+
+PHASES["appcheck"]=appcheck
+if "appcheck" not in ORDER: ORDER.append("appcheck")
+
+# ale_order_deps: dependency-correct execution order for `all`
+_DEP=["inventory","reconcile","dead","hygiene","capabilities","assets","wiring","imports","env",
+ "templates","gaps","report","merge","reach","runtime","prove","atlas","gap","scope","ledger",
+ "contracts","census","truth","register","deep","commerce","blast","impact","verify","guard",
+ "intel","release","regress","diagnose","investigate","plan","forensic","xray","swarm","brief",
+ "appcheck","guide","selfcheck","fix","rebase"]
+ORDER[:]=[n for n in _DEP if n in PHASES]+[n for n in dict.fromkeys(ORDER) if n not in _DEP]
 
 if __name__ == "__main__": main()

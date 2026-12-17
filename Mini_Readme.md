@@ -48,11 +48,27 @@ Terminate the python terminal
 MSYS_NO_PATHCONV=1 taskkill /F /IM python.exe
 
 Any engineer can run the below to have the full knownledge of the system:
-python tools/system_kit.py fix --src src            # A: B8-1..5 changed=1
+python tools/system_kit.py fix --src src            
 python tools/system_kit.py fix --src src --apply
-python tools/system_kit.py fix --src src --apply    # B: touched=0
+python tools/system_kit.py fix --src src --apply    
 python -m compileall -q src/ad_leak_engine
 python tools/system_kit.py inventory --src src
 python tools/system_kit.py rebase --src src
 python tools/system_kit.py census --src src         # C: GATE PASS
 python tools/system_kit.py guard --src src          # D: PUSH GATE PASS  <-- secrets
+python tools/system_kit.py ledger --src src
+
+
+python tools/system_kit.py atlas --src src     # re-index: clears the kit's own 221-line drift
+python tools/system_kit.py gap   --src src     # expect src_deficit=0, other_deficit shrinks
+python tools/system_kit.py scope --src src     # live graph
+ALE_TARGET=src/ad_leak_engine/outreach/bundle.py:107 python tools/system_kit.py brief --src src
+cat AUDIT/BRIEF.md
+
+Then, for any target you intend to change:
+ALE_TARGET=src/ad_leak_engine/outreach/bundle.py:_redact_text python tools/system_kit.py brief --src src
+cat AUDIT/BRIEF.md
+
+
+
+davidarchy.com phixclothing.com pureseoul.co.uk, beautyfrombees.ca, eltamd.com
